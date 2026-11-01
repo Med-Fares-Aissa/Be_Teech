@@ -1,0 +1,7 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    { "collectionGroup": "productImages", "fieldPath": "data", "indexes": [] },
+    { "collectionGroup": "products", "fieldPath": "cover", "indexes": [] }
+  ]
+}

@@ -1,0 +1,38 @@
+rules_version = '2';
+
+/* =====================================================================
+   BE_TEECH · بيتك — règles Firebase Storage
+   Un seul dossier est utilisé : /products, où l'atelier dépose les
+   photos affichées en boutique. Tout le reste est fermé.
+   Déploiement : firebase deploy --only storage
+   ===================================================================== */
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAdmin() {
+      return request.auth != null
+          && request.auth.token.email == 'beteech@gmail.com';
+    }
+
+    /* Une vraie image, raisonnablement légère : le client la télécharge
+       sur mobile, elle ne doit pas peser une photo d'appareil brute.  */
+    function isPhoto() {
+      return request.resource.size < 5 * 1024 * 1024
+          && request.resource.contentType.matches('image/.*');
+    }
+
+    /* ------------------------------------------- PHOTOS DE PRODUIT */
+    /* Lecture publique : la boutique les affiche sans authentifier.  */
+    match /products/{productId}/{fileName} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isPhoto();
+      allow delete: if isAdmin();
+    }
+
+    /* Tout le reste est fermé. */
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

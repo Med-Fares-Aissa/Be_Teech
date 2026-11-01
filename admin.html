@@ -1,0 +1,769 @@
+<!DOCTYPE html>
+<html lang="fr" data-bs-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BE_TEECH · Console d'administration</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#0d1f4d">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='b' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%230d1f4d'/%3E%3Cstop offset='1' stop-color='%231e3a8a'/%3E%3C/linearGradient%3E%3ClinearGradient id='l' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%2367e8f9' stop-opacity='.65'/%3E%3Cstop offset='1' stop-color='%2367e8f9' stop-opacity='0'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23b)'/%3E%3Cpath d='M24 30h16l9 20H15z' fill='url(%23l)'/%3E%3Cpath d='M8 31 32 10l24 21M13 27v25h38V27' fill='none' stroke='%23f3f7ff' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M32 13v8' stroke='%23f3f7ff' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M24 30c0-5 3.6-8 8-8s8 3 8 8z' fill='%23f3f7ff'/%3E%3Ccircle cx='32' cy='32.5' r='3' fill='%2367e8f9'/%3E%3C/svg%3E">
+
+<link rel="stylesheet" href="assets/vendor/bootstrap/bootstrap.min.css">
+<link rel="stylesheet" href="assets/vendor/bootstrap-icons/bootstrap-icons.min.css">
+<link rel="stylesheet" href="assets/css/fonts.css">
+<link rel="stylesheet" href="assets/css/admin.css?v=21">
+</head>
+<body>
+
+<svg class="bt-sprite" aria-hidden="true" focusable="false">
+  <defs>
+    <linearGradient id="btInkDay" gradientUnits="userSpaceOnUse" x1="8" y1="6" x2="56" y2="58"><stop offset="0" stop-color="#0d1f4d"/><stop offset=".55" stop-color="#1e3a8a"/><stop offset="1" stop-color="#2563eb"/></linearGradient>
+    <linearGradient id="btInkNight" gradientUnits="userSpaceOnUse" x1="8" y1="6" x2="56" y2="58"><stop offset="0" stop-color="#f3f7ff"/><stop offset=".5" stop-color="#a5d8ff"/><stop offset="1" stop-color="#22d3ee"/></linearGradient>
+    <linearGradient id="btBeamDay" gradientUnits="userSpaceOnUse" x1="32" y1="26" x2="32" y2="52"><stop offset="0" stop-color="#38bdf8" stop-opacity=".45"/><stop offset="1" stop-color="#38bdf8" stop-opacity="0"/></linearGradient>
+    <linearGradient id="btBeamNight" gradientUnits="userSpaceOnUse" x1="32" y1="26" x2="32" y2="52"><stop offset="0" stop-color="#67e8f9" stop-opacity=".6"/><stop offset="1" stop-color="#67e8f9" stop-opacity="0"/></linearGradient>
+    <symbol id="btMark" viewBox="0 0 64 64">
+      <path d="M24.5 26 39.5 26 50 51 14 51Z" style="fill:var(--logo-beam)"/>
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round" style="stroke:var(--logo-ink)">
+        <path stroke-width="3.2" d="M6 29.5 32 7.5 58 29.5M11.5 25.2V56.5h41V25.2"/>
+        <path stroke-width="1.6" d="M32 9.8v8.8"/>
+        <path stroke-width="2.1" d="M15 52v-7.5a2.4 2.4 0 0 1 4.8 0V49h10.4v-4.5a2.4 2.4 0 0 1 4.8 0V52ZM19.8 44.5V41q5.2-2.4 10.4 0v3.5M17.5 52v4M32.5 52v4"/>
+        <path stroke-width="2.1" d="M40.5 48h9M45 48v8M42.6 48l.6-3.4h3.6l.6 3.4M45 44.6c0-3 1.6-4.8 3.8-5.1M45 44.6c-.2-2.4-1.7-3.8-3.6-4"/>
+      </g>
+      <path d="M24.5 26c0-4.7 3.4-7.4 7.5-7.4s7.5 2.7 7.5 7.4Z" style="fill:var(--logo-ink)"/>
+      <circle cx="32" cy="27.6" r="4.2" opacity=".35" style="fill:var(--logo-bulb)"/>
+      <circle cx="32" cy="27.4" r="2.2" style="fill:var(--logo-bulb)"/>
+    </symbol>
+  </defs>
+</svg>
+
+<!-- ======================= CONNEXION ======================= -->
+<div class="adm-gate" id="gate">
+  <div class="gate-card">
+    <div class="d-flex align-items-center gap-3 mb-4">
+      <svg class="adm-logo" aria-hidden="true"><use href="#btMark"/></svg>
+      <div>
+        <div class="adm-word fs-4">Be_Teech</div>
+        <div class="eyebrow">Console atelier</div>
+      </div>
+    </div>
+
+    <h1 class="display-font fs-4 mb-1">Connexion</h1>
+    <p class="muted small mb-4">Espace réservé à l'atelier. Vos identifiants sont vérifiés par Firebase Authentication.</p>
+
+    <div class="alert-bt mb-3 d-none" id="gateErr" role="alert"></div>
+
+    <form id="gateForm" novalidate autocomplete="on">
+      <div class="mb-3">
+        <label class="lbl-bt" for="gateEmail">Adresse e-mail</label>
+        <input class="field-bt" type="email" id="gateEmail" name="email" autocomplete="username" placeholder="atelier@beteech.tn" required>
+      </div>
+      <div class="mb-3">
+        <label class="lbl-bt" for="gatePass">Mot de passe</label>
+        <div class="position-relative">
+          <input class="field-bt pe-5" type="password" id="gatePass" name="password" autocomplete="current-password" placeholder="••••••••" required>
+          <button class="icon-btn position-absolute top-50 end-0 translate-middle-y me-1" type="button" id="gateEye" aria-label="Afficher le mot de passe" style="width:34px;height:34px;flex:0 0 34px;border:0;background:transparent">
+            <i class="bi bi-eye"></i>
+          </button>
+        </div>
+      </div>
+      <button class="btn-bt w-100" type="submit" id="gateBtn"><i class="bi bi-box-arrow-in-right"></i> Entrer</button>
+    </form>
+
+    <div class="d-flex justify-content-between align-items-center mt-4">
+      <a class="small text-decoration-none" href="index.html"><i class="bi bi-arrow-left"></i> Retour à la boutique</a>
+      <button class="icon-btn" type="button" id="gateTheme" aria-label="Changer de thème"><i class="bi bi-moon-stars"></i></button>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= DASHBOARD ======================= -->
+<div class="adm-shell d-none" id="shell">
+  <div class="adm-backdrop" id="navBackdrop"></div>
+
+  <!-- ---------------------- Navigation ---------------------- -->
+  <aside class="adm-side" id="side">
+    <div class="brand">
+      <svg class="adm-logo" aria-hidden="true"><use href="#btMark"/></svg>
+      <div>
+        <b>Be_Teech</b>
+        <span>Console atelier</span>
+      </div>
+    </div>
+
+    <nav class="adm-nav" id="admNav">
+      <button type="button" data-view="overview" class="active"><i class="bi bi-grid-1x2"></i> Vue d'ensemble</button>
+      <button type="button" data-view="orders"><i class="bi bi-bag-check"></i> Commandes <span class="count" id="navOrders">0</span></button>
+      <button type="button" data-view="quotes"><i class="bi bi-chat-square-text"></i> Devis <span class="count" id="navQuotes">0</span></button>
+      <button type="button" data-view="products"><i class="bi bi-lightbulb"></i> Produits <span class="count" id="navProducts">0</span></button>
+      <button type="button" data-view="categories"><i class="bi bi-collection"></i> Univers <span class="count" id="navCats">0</span></button>
+      <button type="button" data-view="stock"><i class="bi bi-boxes"></i> Stock &amp; achats <span class="count" id="navStock">0</span></button>
+      <button type="button" data-view="revenue"><i class="bi bi-graph-up-arrow"></i> Revenus</button>
+    </nav>
+
+    <div class="adm-side-foot">
+      <div class="eyebrow mb-1" style="color:rgba(190,215,255,.55)">Connecté</div>
+      <div class="who mb-3" id="whoAmI">—</div>
+      <button class="btn-bt btn-ghost btn-sm-bt w-100" type="button" id="signOut" style="color:#dce9ff;border-color:rgba(141,180,255,.3)">
+        <i class="bi bi-box-arrow-right"></i> Se déconnecter
+      </button>
+    </div>
+  </aside>
+
+  <!-- ------------------------- Main ------------------------- -->
+  <main class="adm-main">
+    <header class="adm-top">
+      <button class="icon-btn nav-toggle" type="button" id="navToggle" aria-label="Menu"><i class="bi bi-list"></i></button>
+      <div class="flex-grow-1 min-w-0">
+        <h1 id="viewTitle">Vue d'ensemble</h1>
+        <div class="sub" id="viewSub">Activité de l'atelier en temps réel</div>
+      </div>
+      <span class="pill" id="liveDot" title="État de la connexion à la base"><i class="bi bi-broadcast"></i>Connexion…</span>
+      <button class="icon-btn" type="button" id="refreshBtn" aria-label="Rafraîchir" title="Relancer le flux"><i class="bi bi-arrow-clockwise"></i></button>
+      <button class="icon-btn" type="button" id="themeBtn" aria-label="Changer de thème"><i class="bi bi-moon-stars"></i></button>
+      <a class="icon-btn text-decoration-none" href="index.html" aria-label="Voir la boutique" title="Voir la boutique"><i class="bi bi-shop"></i></a>
+    </header>
+
+    <div class="adm-body">
+
+      <!-- ================= VUE D'ENSEMBLE ================= -->
+      <section class="view" id="view-overview">
+        <div class="kpi-grid mb-4" id="kpis"></div>
+
+        <div class="row g-4">
+          <div class="col-12 col-xl-8">
+            <div class="panel h-100">
+              <div class="panel-head">
+                <h2>Revenus des 12 derniers mois</h2>
+                <span class="eyebrow ms-auto" id="revTotal">—</span>
+              </div>
+              <div class="panel-body"><div id="chartHome"></div></div>
+            </div>
+          </div>
+          <div class="col-12 col-xl-4">
+            <div class="panel h-100">
+              <div class="panel-head"><h2>Meilleures ventes</h2></div>
+              <div class="panel-body" id="topProducts"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="row g-4 mt-0">
+          <div class="col-12 col-xl-7">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Dernières commandes</h2>
+                <button class="btn-bt btn-ghost btn-sm-bt ms-auto" type="button" data-goto="orders">Tout voir <i class="bi bi-arrow-right"></i></button>
+              </div>
+              <div class="tbl-wrap"><table class="adm-table"><tbody id="recentOrders"></tbody></table></div>
+            </div>
+          </div>
+          <div class="col-12 col-xl-5">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Demandes de devis</h2>
+                <button class="btn-bt btn-ghost btn-sm-bt ms-auto" type="button" data-goto="quotes">Tout voir <i class="bi bi-arrow-right"></i></button>
+              </div>
+              <div class="tbl-wrap"><table class="adm-table"><tbody id="recentQuotes"></tbody></table></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================== COMMANDES ==================== -->
+      <section class="view" id="view-orders" hidden>
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Suivi des commandes</h2>
+            <div class="search-bt ms-auto" style="max-width:280px">
+              <i class="bi bi-search"></i>
+              <input type="search" id="orderSearch" placeholder="Référence, nom, téléphone…" aria-label="Rechercher une commande">
+            </div>
+            <select class="sel-status" id="orderFilter" aria-label="Filtrer par statut"></select>
+            <button class="btn-bt btn-ghost btn-sm-bt" type="button" id="exportOrders"><i class="bi bi-download"></i> CSV</button>
+            <button class="btn-bt btn-sm-bt" type="button" id="newOrder"><i class="bi bi-plus-lg"></i> Nouvelle commande</button>
+          </div>
+          <div class="tbl-wrap">
+            <table class="adm-table">
+              <thead>
+                <tr>
+                  <th>Référence</th><th>Date</th><th>Client</th><th>Articles</th>
+                  <th class="num">Total</th><th>Statut</th><th></th>
+                </tr>
+              </thead>
+              <tbody id="ordersBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ======================= DEVIS ====================== -->
+      <section class="view" id="view-quotes" hidden>
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Demandes sur-mesure</h2>
+            <div class="search-bt ms-auto" style="max-width:280px">
+              <i class="bi bi-search"></i>
+              <input type="search" id="quoteSearch" placeholder="Nom, e-mail, besoin…" aria-label="Rechercher un devis">
+            </div>
+            <select class="sel-status" id="quoteFilter" aria-label="Filtrer par statut"></select>
+          </div>
+          <div class="tbl-wrap">
+            <table class="adm-table">
+              <thead>
+                <tr><th>Référence</th><th>Date</th><th>Client</th><th>Contact</th><th>Statut</th><th></th></tr>
+              </thead>
+              <tbody id="quotesBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ====================== PRODUITS ==================== -->
+      <section class="view" id="view-products" hidden>
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Catalogue</h2>
+            <div class="search-bt ms-auto" style="max-width:260px">
+              <i class="bi bi-search"></i>
+              <input type="search" id="productSearch" placeholder="Nom ou référence…" aria-label="Rechercher un produit">
+            </div>
+            <button class="btn-bt btn-sm-bt" type="button" id="newProduct"><i class="bi bi-plus-lg"></i> Nouveau produit</button>
+          </div>
+          <div class="tbl-wrap">
+            <table class="adm-table">
+              <thead>
+                <tr>
+                  <th>Produit</th><th>Référence</th><th>Univers</th>
+                  <th class="num">Prix</th><th class="num">Promo</th><th>Badge</th><th>État</th><th></th>
+                </tr>
+              </thead>
+              <tbody id="productsBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================== UNIVERS ====================== -->
+      <section class="view" id="view-categories" hidden>
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Univers du catalogue</h2>
+            <button class="btn-bt btn-sm-bt ms-auto" type="button" id="newCat"><i class="bi bi-plus-lg"></i> Nouvel univers</button>
+          </div>
+          <p class="muted px-3 pb-2 mb-0 small">
+            Chaque univers est soit une <strong>lampe LED</strong> (plaque gravée + choix du socle), soit un
+            <strong>autre produit</strong> (gadget voiture, déco, cadeau…) vendu sans socle.
+            Tant qu'aucun univers n'est créé ici, la boutique affiche ses univers d'origine.
+          </p>
+          <div class="tbl-wrap">
+            <table class="adm-table">
+              <thead>
+                <tr>
+                  <th>Univers</th><th>Arabe</th><th>Type</th>
+                  <th class="num">Ordre</th><th class="num">Articles</th><th>État</th><th></th>
+                </tr>
+              </thead>
+              <tbody id="catsBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================== STOCK & ACHATS ================= -->
+      <section class="view" id="view-stock" hidden>
+        <div class="kpi-grid mb-4" id="stockKpis"></div>
+
+        <div class="panel mb-4">
+          <div class="panel-head">
+            <h2>Stock de l'atelier</h2>
+            <span class="eyebrow ms-auto" id="stockHint">—</span>
+          </div>
+          <div class="tbl-wrap">
+            <table class="adm-table wide">
+              <thead>
+                <tr>
+                  <th>Matière</th><th class="num">Acheté</th><th class="num">Consommé</th>
+                  <th class="num">Restant</th><th class="num">Coût moyen</th>
+                  <th class="num">Valeur</th><th>Autonomie</th><th>État</th>
+                </tr>
+              </thead>
+              <tbody id="stockBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Achats de matières premières</h2>
+            <div class="d-flex gap-2 flex-wrap ms-auto">
+              <div class="search-bt">
+                <i class="bi bi-search"></i>
+                <input type="search" id="supplySearch" placeholder="Désignation ou fournisseur…" aria-label="Rechercher un achat">
+              </div>
+              <select class="sel-status" id="supplyFilter" aria-label="Filtrer par matière"></select>
+              <button class="btn-bt btn-sm-bt" type="button" id="newSupply"><i class="bi bi-plus-lg"></i> Nouvel achat</button>
+            </div>
+          </div>
+          <div class="tbl-wrap">
+            <table class="adm-table wide">
+              <thead>
+                <tr>
+                  <th>Date</th><th>Désignation</th><th>Matière</th><th>Fournisseur</th>
+                  <th class="num">Quantité</th><th class="num">Prix unitaire</th><th class="num">Total</th><th></th>
+                </tr>
+              </thead>
+              <tbody id="suppliesBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ====================== REVENUS ===================== -->
+      <section class="view" id="view-revenue" hidden>
+        <div class="kpi-grid mb-4" id="revKpis"></div>
+        <div class="panel mb-4">
+          <div class="panel-head">
+            <h2>Chiffre d'affaires par mois</h2>
+            <select class="sel-status ms-auto" id="revRange" aria-label="Période">
+              <option value="6">6 derniers mois</option>
+              <option value="12" selected>12 derniers mois</option>
+              <option value="24">24 derniers mois</option>
+            </select>
+          </div>
+          <div class="panel-body"><div id="chartRevenue"></div></div>
+        </div>
+        <div class="row g-4">
+          <div class="col-12 col-lg-6">
+            <div class="panel h-100">
+              <div class="panel-head"><h2>Détail mensuel</h2></div>
+              <div class="tbl-wrap">
+                <table class="adm-table wide">
+                  <thead><tr><th>Mois</th><th class="num">Livrées</th><th class="num">Articles</th><th class="num">Annulations</th><th class="num">Achats</th><th class="num">Net du mois</th><th class="num">Cumul</th></tr></thead>
+                  <tbody id="revBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+          <div class="col-12 col-lg-6">
+            <div class="panel h-100">
+              <div class="panel-head"><h2>Répartition par univers</h2></div>
+              <div class="panel-body" id="catSplit"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </main>
+</div>
+
+<!-- =================== MODALE COMMANDE =================== -->
+<div class="modal fade" id="orderModal" tabindex="-1" aria-labelledby="orderModalTitle" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered">
+    <div class="modal-content">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">Saisie atelier</div>
+          <h2 class="display-font fs-5 mb-0 mt-1" id="orderModalTitle">Nouvelle commande</h2>
+        </div>
+        <button class="icon-btn ms-auto" type="button" data-bs-dismiss="modal" aria-label="Fermer"><i class="bi bi-x-lg"></i></button>
+      </div>
+
+      <div class="panel-body">
+        <form id="orderForm" class="row g-3" novalidate>
+          <div class="col-12 col-sm-6">
+            <label class="lbl-bt" for="oName">Nom du client *</label>
+            <input class="field-bt" type="text" id="oName" placeholder="Amine Ben Salah" required>
+            <small class="err-bt" data-oerr="name"></small>
+          </div>
+          <div class="col-12 col-sm-6">
+            <label class="lbl-bt" for="oPhone">Téléphone *</label>
+            <input class="field-bt" type="tel" id="oPhone" placeholder="22 345 678" required>
+            <small class="err-bt" data-oerr="phone"></small>
+          </div>
+          <div class="col-12">
+            <label class="lbl-bt" for="oAddr">Adresse de livraison *</label>
+            <input class="field-bt" type="text" id="oAddr" placeholder="12 rue de Carthage, Tunis" required>
+            <small class="err-bt" data-oerr="addr"></small>
+          </div>
+
+          <div class="col-12">
+            <label class="lbl-bt">Articles de la commande *</label>
+            <div class="row g-2 align-items-end">
+              <div class="col-12 col-sm-6">
+                <input class="field-bt" type="text" id="oItem" list="oCatalog" autocomplete="off"
+                       placeholder="Nom de l'article (ex. Lampe cœur gravée)" aria-label="Nom de l'article">
+                <datalist id="oCatalog"></datalist>
+              </div>
+              <div class="col-12 col-sm-6">
+                <select class="field-bt" id="oSocle" aria-label="Finition du socle"></select>
+              </div>
+              <div class="col-5 col-sm-5">
+                <input class="field-bt" type="number" id="oPrice" min="0" step="0.5" inputmode="decimal"
+                       placeholder="Prix unitaire (DT)" aria-label="Prix unitaire">
+              </div>
+              <div class="col-4 col-sm-4">
+                <input class="field-bt" type="number" id="oQty" min="1" max="99" value="1" inputmode="numeric"
+                       placeholder="Qté" aria-label="Quantité">
+              </div>
+              <div class="col-3 col-sm-3">
+                <button class="btn-bt w-100" type="button" id="oAddLine"><i class="bi bi-plus-lg"></i> <span class="d-none d-sm-inline">Ajouter</span></button>
+              </div>
+            </div>
+            <small class="muted">Choisissez un article du catalogue pour remplir le prix, ou tapez librement le vôtre.</small>
+            <small class="err-bt" data-oerr="items"></small>
+            <div id="oLines" class="mt-2"></div>
+          </div>
+
+          <div class="col-12 col-sm-6">
+            <label class="lbl-bt" for="oAmount">Prix des articles, hors livraison (DT)</label>
+            <input class="field-bt" type="number" id="oAmount" min="0" step="0.5" inputmode="decimal" placeholder="Calculé automatiquement">
+            <small class="muted">Corrigez pour une remise ou un prix négocié.</small>
+            <small class="err-bt" data-oerr="amount"></small>
+          </div>
+          <div class="col-12 col-sm-6">
+            <label class="lbl-bt" for="oShipping">Prix de la livraison (DT)</label>
+            <input class="field-bt" type="number" id="oShipping" min="0" step="0.5" inputmode="decimal" placeholder="Calculé automatiquement">
+            <small class="muted">Offerte au-delà de 150 DT, sinon 7 DT. Modifiable.</small>
+          </div>
+
+          <div class="col-12">
+            <div class="total-strip d-flex justify-content-between align-items-center" id="oTotal">
+              <span>Total à encaisser</span><strong>—</strong>
+            </div>
+          </div>
+
+          <div class="col-12 col-sm-6">
+            <label class="lbl-bt" for="oStatus">Statut de la commande</label>
+            <select class="field-bt" id="oStatus"></select>
+          </div>
+          <div class="col-12 col-sm-6">
+            <label class="lbl-bt" for="oDate">Date de la commande</label>
+            <input class="field-bt" type="date" id="oDate">
+          </div>
+
+          <div class="col-12 d-flex flex-column flex-sm-row gap-2 pt-2">
+            <button class="btn-bt flex-grow-1" type="submit" id="orderSave"><i class="bi bi-check2"></i> Enregistrer la commande</button>
+            <button class="btn-bt btn-ghost" type="button" data-bs-dismiss="modal">Annuler</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- =================== MODALE ACHAT ====================== -->
+<div class="modal fade" id="supplyModal" tabindex="-1" aria-labelledby="supplyTitle" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered">
+    <div class="modal-content">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">Gestion du magasin</div>
+          <h2 class="display-font fs-5 mb-0 mt-1" id="supplyTitle">Nouvel achat</h2>
+        </div>
+        <button class="icon-btn ms-auto" type="button" data-bs-dismiss="modal" aria-label="Fermer"><i class="bi bi-x-lg"></i></button>
+      </div>
+
+      <div class="panel-body">
+        <form id="supplyForm" class="row g-3" novalidate>
+          <div class="col-12 col-sm-6">
+            <label class="lbl-bt" for="sKind">Matière *</label>
+            <select class="field-bt" id="sKind"></select>
+          </div>
+          <div class="col-12 col-sm-6">
+            <label class="lbl-bt" for="sTitle">Désignation *</label>
+            <input class="field-bt" type="text" id="sTitle" placeholder="Socle RGB 7 couleurs" required>
+            <small class="err-bt" data-serr="title"></small>
+          </div>
+
+          <div class="col-6 col-sm-3">
+            <label class="lbl-bt" for="sQty">Quantité *</label>
+            <input class="field-bt" type="number" id="sQty" min="1" step="1" inputmode="numeric" required>
+            <small class="err-bt" data-serr="qty"></small>
+          </div>
+          <div class="col-6 col-sm-3">
+            <label class="lbl-bt" for="sUnit">Unité</label>
+            <input class="field-bt" type="text" id="sUnit" placeholder="pièce">
+          </div>
+          <div class="col-6 col-sm-3">
+            <label class="lbl-bt" for="sPrice">Prix unitaire (DT) *</label>
+            <input class="field-bt" type="number" id="sPrice" min="0" step="0.1" inputmode="decimal" required>
+            <small class="err-bt" data-serr="price"></small>
+          </div>
+          <div class="col-6 col-sm-3">
+            <label class="lbl-bt" for="sDate">Date d'achat</label>
+            <input class="field-bt" type="date" id="sDate">
+          </div>
+
+          <div class="col-12">
+            <div class="total-strip" id="sTotal">Total : —</div>
+          </div>
+
+          <div class="col-12 col-sm-6">
+            <label class="lbl-bt" for="sSupplier">Fournisseur</label>
+            <input class="field-bt" type="text" id="sSupplier" placeholder="Électro Sfax">
+          </div>
+          <div class="col-12 col-sm-6">
+            <label class="lbl-bt" for="sMin">Seuil d'alerte (unités)</label>
+            <input class="field-bt" type="number" id="sMin" min="0" step="1" inputmode="numeric" placeholder="10">
+          </div>
+
+          <div class="col-12">
+            <div class="promo-box">
+              <div class="small fw-bold mb-2"><i class="bi bi-cpu"></i> Consommation automatique</div>
+              <p class="muted small mb-2">
+                Dès qu'une commande passe en production, le magasin se décrémente tout seul.
+              </p>
+              <div class="row g-2">
+                <div class="col-6">
+                  <label class="lbl-bt" for="sPerItem">Par lampe fabriquée</label>
+                  <input class="field-bt" type="number" id="sPerItem" min="0" step="0.01" inputmode="decimal">
+                </div>
+                <div class="col-6">
+                  <label class="lbl-bt" for="sPerOrder">Par commande</label>
+                  <input class="field-bt" type="number" id="sPerOrder" min="0" step="0.01" inputmode="decimal">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="col-12">
+            <label class="lbl-bt" for="sNote">Note</label>
+            <input class="field-bt" type="text" id="sNote" placeholder="Lot de 50, livré le 12/03">
+          </div>
+
+          <div class="col-12 d-flex flex-column flex-sm-row gap-2 pt-2">
+            <button class="btn-bt flex-grow-1" type="submit" id="supplySave"><i class="bi bi-check2"></i> Enregistrer l'achat</button>
+            <button class="btn-bt btn-ghost" type="button" data-bs-dismiss="modal">Annuler</button>
+            <button class="btn-bt btn-danger-soft d-none" type="button" id="supplyDelete"><i class="bi bi-trash3"></i> Supprimer</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- =================== MODALE UNIVERS ==================== -->
+<div class="modal fade" id="catModal" tabindex="-1" aria-labelledby="catTitle" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered">
+    <div class="modal-content">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">Univers du catalogue</div>
+          <h2 class="display-font fs-5 mb-0 mt-1" id="catTitle">Nouvel univers</h2>
+        </div>
+        <button class="icon-btn ms-auto" type="button" data-bs-dismiss="modal" aria-label="Fermer"><i class="bi bi-x-lg"></i></button>
+      </div>
+
+      <div class="panel-body">
+        <form id="catForm" class="row g-4" novalidate>
+          <div class="col-12 col-md-7">
+            <div class="row g-3">
+              <div class="col-12">
+                <span class="lbl-bt">Type de produits *</span>
+                <div class="kind-pick" role="radiogroup" aria-label="Type de produits">
+                  <label class="kind-card">
+                    <input type="radio" name="cType" value="lamp" checked>
+                    <i class="bi bi-lightbulb"></i>
+                    <strong>Lampe LED</strong>
+                    <small>Plaque gravée · le client choisit la finition du socle</small>
+                  </label>
+                  <label class="kind-card">
+                    <input type="radio" name="cType" value="other">
+                    <i class="bi bi-box-seam"></i>
+                    <strong>Autre produit</strong>
+                    <small>Gadget voiture, déco, cadeau… · sans socle</small>
+                  </label>
+                </div>
+              </div>
+
+              <div class="col-12 col-sm-7">
+                <label class="lbl-bt" for="cName">Nom affiché *</label>
+                <input class="field-bt" type="text" id="cName" placeholder="Amour, Gadgets voiture…" maxlength="40" required>
+                <small class="err-bt" data-cerr="name"></small>
+              </div>
+
+              <div class="col-12 col-sm-5">
+                <label class="lbl-bt" for="cAr">Nom en arabe</label>
+                <input class="field-bt ar" type="text" id="cAr" dir="rtl" placeholder="حــب" maxlength="40">
+              </div>
+
+              <div class="col-12 col-sm-7" id="cShapeBox">
+                <label class="lbl-bt" for="cShape">Silhouette gravée</label>
+                <select class="field-bt" id="cShape"></select>
+              </div>
+
+              <div class="col-12" id="cIconBox" hidden>
+                <span class="lbl-bt">Icône de l'univers</span>
+                <div class="ico-grid" id="cIcons"></div>
+              </div>
+
+              <div class="col-6 col-sm-5">
+                <label class="lbl-bt" for="cOrder">Ordre d'affichage</label>
+                <input class="field-bt" type="number" id="cOrder" min="0" step="1" inputmode="numeric" value="0">
+              </div>
+
+              <div class="col-12">
+                <label class="d-flex align-items-center gap-2 small fw-bold">
+                  <input class="form-check-input mt-0" type="checkbox" id="cActive" checked>
+                  Visible sur la boutique
+                </label>
+                <small class="muted d-block mt-1" id="cSlug"></small>
+              </div>
+            </div>
+          </div>
+
+          <div class="col-12 col-md-5">
+            <span class="lbl-bt">Aperçu boutique</span>
+            <div class="cat-preview">
+              <div class="cat-preview-art" id="cPreviewArt"></div>
+              <div class="cat-preview-cap">
+                <strong id="cPreviewName">Nouvel univers</strong>
+                <span class="ar" id="cPreviewAr"></span>
+              </div>
+            </div>
+            <div class="cat-preview-note" id="cPreviewNote"></div>
+          </div>
+
+          <div class="col-12 d-flex flex-column flex-sm-row gap-2">
+            <button class="btn-bt flex-grow-1" type="submit" id="catSave"><i class="bi bi-check2"></i> Enregistrer</button>
+            <button class="btn-bt btn-ghost" type="button" data-bs-dismiss="modal">Annuler</button>
+            <button class="btn-bt btn-danger-soft d-none" type="button" id="catDelete"><i class="bi bi-trash3"></i> Supprimer</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- =================== MODALE PRODUIT ==================== -->
+<div class="modal fade" id="prodModal" tabindex="-1" aria-labelledby="prodTitle" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered">
+    <div class="modal-content">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">Fiche produit</div>
+          <h2 class="display-font fs-5 mb-0 mt-1" id="prodTitle">Nouveau produit</h2>
+        </div>
+        <button class="icon-btn ms-auto" type="button" data-bs-dismiss="modal" aria-label="Fermer"><i class="bi bi-x-lg"></i></button>
+      </div>
+
+      <div class="panel-body">
+        <form id="prodForm" class="row g-3" novalidate>
+          <div class="col-12 col-sm-6">
+            <label class="lbl-bt" for="pId">Référence *</label>
+            <input class="field-bt" type="text" id="pId" placeholder="bt-16" required>
+            <small class="err-bt" data-perr="id"></small>
+          </div>
+          <div class="col-12 col-sm-6">
+            <label class="lbl-bt" for="pName">Nom du produit *</label>
+            <input class="field-bt" type="text" id="pName" placeholder="Cœur Infini" required>
+            <small class="err-bt" data-perr="name"></small>
+          </div>
+
+          <div class="col-12 col-sm-6">
+            <label class="lbl-bt" for="pCat">Univers</label>
+            <select class="field-bt" id="pCat"></select>
+          </div>
+          <div class="col-12 col-sm-6" id="pShapeBox">
+            <label class="lbl-bt" for="pShape">Motif gravé</label>
+            <select class="field-bt" id="pShape"></select>
+          </div>
+          <div class="col-12 col-sm-6" id="pKindHint" hidden>
+            <span class="lbl-bt">Visuel</span>
+            <div class="kind-hint"><i class="bi bi-box-seam" id="pKindIcon"></i><span>Article sans socle : l'icône de l'univers sert de visuel tant qu'aucune photo n'est ajoutée.</span></div>
+          </div>
+
+          <div class="col-6 col-sm-3">
+            <label class="lbl-bt" for="pPrice">Prix (DT) *</label>
+            <input class="field-bt" type="number" id="pPrice" min="0" step="1" inputmode="numeric" required>
+            <small class="err-bt" data-perr="price"></small>
+          </div>
+          <div class="col-6 col-sm-3">
+            <label class="lbl-bt" for="pOld">Prix barré</label>
+            <input class="field-bt" type="number" id="pOld" min="0" step="1" inputmode="numeric">
+          </div>
+          <div class="col-6 col-sm-3">
+            <label class="lbl-bt" for="pRating">Note /5</label>
+            <input class="field-bt" type="number" id="pRating" min="1" max="5" step="1" inputmode="numeric">
+          </div>
+          <div class="col-6 col-sm-3">
+            <label class="lbl-bt" for="pBadge">Badge</label>
+            <input class="field-bt" type="text" id="pBadge" placeholder="Best-seller">
+          </div>
+
+          <div class="col-12">
+            <label class="lbl-bt" for="pAr">Nom en arabe</label>
+            <input class="field-bt ar" type="text" id="pAr" dir="rtl" placeholder="قلب لا نهائي">
+          </div>
+
+          <div class="col-12">
+            <label class="lbl-bt" for="pBlurb">Description *</label>
+            <textarea class="field-bt" id="pBlurb" rows="4" placeholder="Décrivez la pièce, la gravure, l'usage…" required></textarea>
+            <small class="err-bt" data-perr="blurb"></small>
+          </div>
+
+          <div class="col-12">
+            <label class="lbl-bt">Photos du produit</label>
+            <div class="shot-drop">
+              <input type="file" id="pImages" accept="image/*" multiple hidden>
+              <button class="btn-bt btn-ghost btn-sm-bt" type="button" id="pPick">
+                <i class="bi bi-images"></i> Ajouter des photos
+              </button>
+              <small class="muted d-block mt-2">
+                Sélectionnez plusieurs photos d'un coup (Ctrl ou Maj + clic), glissez-les ici,
+                ou cliquez à nouveau pour en ajouter — jusqu'à 12. La première sert de vignette ;
+                la flèche ← change l'ordre. Sans photo, la boutique dessine la lampe.
+              </small>
+              <div class="shot-strip" id="pImgList"></div>
+              <small class="err-bt" data-perr="images"></small>
+            </div>
+          </div>
+
+          <div class="col-12">
+            <div class="promo-box">
+              <label class="d-flex align-items-center gap-2 small fw-bold mb-0">
+                <input class="form-check-input mt-0" type="checkbox" id="pPromo">
+                <i class="bi bi-tags"></i> Mettre en promo — la lampe apparaît dans le panneau « Promos » du site
+              </label>
+              <div class="row g-2 mt-2" id="pPromoRow" hidden>
+                <div class="col-6 col-sm-4">
+                  <label class="lbl-bt" for="pPromoPrice">Prix promo (DT)</label>
+                  <input class="field-bt" type="number" id="pPromoPrice" min="0" step="1" inputmode="numeric" placeholder="−20% auto">
+                  <small class="err-bt" data-perr="promoPrice"></small>
+                </div>
+                <div class="col-6 col-sm-8">
+                  <label class="lbl-bt" for="pPromoLabel">Étiquette affichée</label>
+                  <input class="field-bt" type="text" id="pPromoLabel" placeholder="Offre du mois">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="col-12">
+            <label class="d-flex align-items-center gap-2 small fw-bold">
+              <input class="form-check-input mt-0" type="checkbox" id="pActive" checked>
+              Visible sur la boutique
+            </label>
+          </div>
+
+          <div class="col-12 d-flex flex-column flex-sm-row gap-2 pt-2">
+            <button class="btn-bt flex-grow-1" type="submit" id="prodSave"><i class="bi bi-check2"></i> Enregistrer</button>
+            <button class="btn-bt btn-ghost" type="button" data-bs-dismiss="modal">Annuler</button>
+            <button class="btn-bt btn-danger-soft d-none" type="button" id="prodDelete"><i class="bi bi-trash3"></i> Supprimer</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast-container position-fixed bottom-0 end-0 p-3" id="toasts" style="z-index:1090"></div>
+
+<script src="assets/vendor/bootstrap/bootstrap.bundle.min.js"></script>
+<script src="assets/js/data.js?v=21"></script>
+<script src="assets/js/firebase-config.js?v=19"></script>
+<script src="assets/js/firebase-api.js?v=19"></script>
+<script src="assets/js/admin.js?v=21"></script>
+</body>
+</html>

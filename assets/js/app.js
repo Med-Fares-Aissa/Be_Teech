@@ -1,0 +1,1426 @@
+/* =====================================================================
+   BE_TEECH · بيتك — interaction + motion layer
+   Vanilla JS on top of Bootstrap 5.3. No build step, no network.
+   ===================================================================== */
+(() => {
+  "use strict";
+
+  const $  = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const coarse = matchMedia("(hover: none)").matches;
+  const FREE_SETUP = 150;
+  const DELIVERY = 7;
+  const shipFor = (sub) => (sub <= 0 || sub >= FREE_SETUP ? 0 : DELIVERY);
+
+  /* ----------------------------------------------------- 0 · BOOT --- */
+  const bootDone = () => document.body.classList.add("loaded");
+  addEventListener("load", () => setTimeout(bootDone, 950));
+  setTimeout(bootDone, 4000); // safety net
+
+  /* ---------------------------------------------------- 1 · THEME --- */
+  const THEME_KEY = "beteech.theme";
+  const applyTheme = (t) => document.documentElement.setAttribute("data-bs-theme", t);
+  applyTheme(localStorage.getItem(THEME_KEY) ||
+    (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+
+  $("#themeBtn")?.addEventListener("click", (e) => {
+    const next = document.documentElement.getAttribute("data-bs-theme") === "dark" ? "light" : "dark";
+    applyTheme(next);
+    localStorage.setItem(THEME_KEY, next);
+    e.currentTarget.animate(
+      [{ transform: "rotate(0) scale(1)" }, { transform: "rotate(180deg) scale(.8)" }, { transform: "rotate(360deg) scale(1)" }],
+      { duration: 700, easing: "cubic-bezier(.22,1,.36,1)" }
+    );
+  });
+
+  /* ------------------------------------- 2 · CURSOR + MAGNETISM ----- */
+  (() => {
+    const dot = $(".cursor-dot"), ring = $(".cursor-ring");
+    if (!dot || !ring || coarse) return;
+    let mx = innerWidth / 2, my = innerHeight / 2, rx = mx, ry = my;
+    dot.style.opacity = ring.style.opacity = "0";
+
+    addEventListener("mousemove", (e) => {
+      dot.style.opacity = ring.style.opacity = "";
+      mx = e.clientX; my = e.clientY;
+      dot.style.transform = `translate(${mx}px, ${my}px)`;
+    }, { passive: true });
+
+    (function loop() {
+      rx += (mx - rx) * 0.17;
+      ry += (my - ry) * 0.17;
+      ring.style.transform = `translate(${rx}px, ${ry}px)`;
+      requestAnimationFrame(loop);
+    })();
+
+    document.addEventListener("mouseover", (e) => {
+      ring.classList.toggle("is-hot", !!e.target.closest("[data-hot], a, button, .product-card, .chip, .cat-tile, .room-card"));
+    });
+
+    /* Magnetic pull on primary actions */
+    if (reduceMotion) return;
+    let magnets = [];
+    const refreshMagnets = () => { magnets = $$(".btn-bt, .icon-btn, .to-top"); };
+    refreshMagnets();
+    addEventListener("load", refreshMagnets);
+    setInterval(refreshMagnets, 2000);
+
+    document.addEventListener("mousemove", (e) => {
+      for (const el of magnets) {
+        const r = el.getBoundingClientRect();
+        if (!r.width) continue;
+        const dx = e.clientX - (r.left + r.width / 2);
+        const dy = e.clientY - (r.top + r.height / 2);
+        const reach = Math.max(r.width, r.height) * 1.15;
+        if (Math.hypot(dx, dy) < reach) {
+          /* capped so a wide button never drifts away from its own label */
+          el.style.translate = `${clamp(dx * 0.12, -7, 7)}px ${clamp(dy * 0.16, -5, 5)}px`;
+        } else if (el.style.translate) el.style.translate = "";
+      }
+    }, { passive: true });
+  })();
+
+  /* ------------------------------------------- 3 · NAV + SCROLL ----- */
+  (() => {
+    const nav = $("#btNav"), bar = $("#scrollProgress"), top = $("#toTop");
+    const pinned = !!$("#pdpMain");
+    let last = 0;
+
+    const onScroll = () => {
+      const y = scrollY;
+      const max = document.documentElement.scrollHeight - innerHeight;
+      if (bar) bar.style.transform = `scaleX(${max > 0 ? y / max : 0})`;
+      if (nav) {
+        nav.classList.toggle("is-stuck", pinned || y > 40);
+        nav.classList.toggle("is-hidden", y > last && y > 440 && !$(".offcanvas.show"));
+      }
+      top?.classList.toggle("show", y > 700);
+      last = y;
+    };
+    addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+
+    top?.addEventListener("click", () => scrollTo({ top: 0, behavior: "smooth" }));
+
+    const links = $$(".nav-link-bt[href^='#']");
+    if (links.length) {
+      const sections = links.map((l) => $(l.getAttribute("href"))).filter(Boolean);
+      const spy = new IntersectionObserver((entries) => {
+        entries.forEach((en) => {
+          if (!en.isIntersecting) return;
+          links.forEach((l) => l.classList.toggle("active", l.getAttribute("href") === `#${en.target.id}`));
+        });
+      }, { rootMargin: "-45% 0px -50% 0px" });
+      sections.forEach((s) => spy.observe(s));
+    }
+  })();
+
+  /* ---------------------------------------------- 4 · PAGE CURTAIN -- */
+  (() => {
+    const curtain = $("#curtain");
+    if (!curtain || reduceMotion) return;
+    $$("#curtain i").forEach((p, i) => { p.style.animationDelay = `${i * 55}ms`; });
+
+    document.addEventListener("click", (e) => {
+      const a = e.target.closest('a[href$=".html"], a[href*=".html?"]');
+      if (!a || a.target === "_blank" || e.metaKey || e.ctrlKey) return;
+      e.preventDefault();
+      curtain.classList.add("out");
+      setTimeout(() => { location.href = a.href; }, 560);
+    });
+  })();
+
+  /* --------------------------------------------------- 5 · REVEAL --- */
+  /* threshold 0 so elements taller than the viewport can never stay hidden */
+  const revealObserver = new IntersectionObserver((entries, obs) => {
+    entries.forEach((en) => {
+      if (!en.isIntersecting) return;
+      en.target.classList.add("in-view");
+      obs.unobserve(en.target);
+    });
+  }, { threshold: 0, rootMargin: "0px 0px -8% 0px" });
+  const observeReveals = (root = document) => $$("[data-reveal]", root).forEach((el) => revealObserver.observe(el));
+  observeReveals();
+
+  /* ------------------------------------------------- 6 · COUNTERS --- */
+  const counterObserver = new IntersectionObserver((entries, obs) => {
+    entries.forEach((en) => {
+      if (!en.isIntersecting) return;
+      const el = en.target, target = +el.dataset.count, dur = 1600;
+      let t0 = null;
+      const step = (t) => {
+        t0 ??= t;
+        const p = Math.min((t - t0) / dur, 1);
+        el.textContent = Math.round(target * (1 - Math.pow(1 - p, 3))).toLocaleString("en-US");
+        if (p < 1) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+      obs.unobserve(el);
+    });
+  }, { threshold: 0.6 });
+  const observeCounters = (root = document) => $$("[data-count]", root).forEach((el) => counterObserver.observe(el));
+  observeCounters();
+
+  /* ----------------------------------------------------- 7 · TILT --- */
+  const bindTilt = (el, strength = 9) => {
+    if (reduceMotion || coarse) return;
+    el.addEventListener("mousemove", (e) => {
+      const r = el.getBoundingClientRect();
+      const px = (e.clientX - r.left) / r.width - 0.5;
+      const py = (e.clientY - r.top) / r.height - 0.5;
+      el.style.transform =
+        `perspective(1200px) rotateY(${px * strength}deg) rotateX(${-py * strength}deg) translateY(-6px)`;
+    });
+    el.addEventListener("mouseleave", () => { el.style.transform = ""; });
+  };
+  $$("[data-tilt]").forEach((el) => bindTilt(el, 12));
+
+  /* ------------------------------------------------- 8 · PARALLAX --- */
+  (() => {
+    const items = $$(".parallax");
+    if (!items.length || reduceMotion) return;
+    const tick = () => items.forEach((el) => {
+      const r = el.getBoundingClientRect();
+      const offset = (r.top + r.height / 2 - innerHeight / 2) * -(+el.dataset.speed || 0.1);
+      el.style.transform = `translate3d(0, ${offset.toFixed(1)}px, 0)`;
+    });
+    addEventListener("scroll", tick, { passive: true });
+    tick();
+  })();
+
+  /* --------------------------------------- 9 · RIPPLE + SPARKLES ---- */
+  document.addEventListener("pointerdown", (e) => {
+    const host = e.target.closest("[data-ripple]");
+    if (!host || reduceMotion) return;
+    const r = host.getBoundingClientRect();
+    const size = Math.max(r.width, r.height);
+    const el = document.createElement("span");
+    el.className = "ripple";
+    el.style.cssText =
+      `width:${size}px;height:${size}px;left:${e.clientX - r.left - size / 2}px;top:${e.clientY - r.top - size / 2}px`;
+    host.appendChild(el);
+    setTimeout(() => el.remove(), 720);
+  });
+
+  function sparkle(x, y, n = 14) {
+    if (reduceMotion) return;
+    for (let i = 0; i < n; i++) {
+      const s = document.createElement("i");
+      s.className = "spark";
+      s.style.cssText = `left:${x}px;top:${y}px`;
+      document.body.appendChild(s);
+      const a = (Math.PI * 2 * i) / n + Math.random() * 0.5;
+      const d = 50 + Math.random() * 90;
+      s.animate([
+        { transform: "translate(-50%,-50%) scale(1)", opacity: 1 },
+        { transform: `translate(${Math.cos(a) * d - 50}%, ${Math.sin(a) * d - 50}%) scale(0)`, opacity: 0 }
+      ], { duration: 700 + Math.random() * 400, easing: "cubic-bezier(.22,1,.36,1)" })
+        .onfinish = () => s.remove();
+    }
+  }
+
+  /* --------------------------------------- 10 · HERO PARTICLE FIELD - */
+  (() => {
+    const cv = $("#heroCanvas");
+    if (!cv || reduceMotion) return;
+    const ctx = cv.getContext("2d");
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    let dots = [], w = 0, h = 0, raf = 0;
+
+    const size = () => {
+      const r = cv.parentElement.getBoundingClientRect();
+      w = r.width; h = r.height;
+      cv.width = w * dpr; cv.height = h * dpr;
+      cv.style.width = w + "px"; cv.style.height = h + "px";
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const n = Math.round(clamp(w / 16, 34, 90));
+      dots = Array.from({ length: n }, () => ({
+        x: Math.random() * w,
+        y: Math.random() * h,
+        r: 0.8 + Math.random() * 2.6,
+        vy: -(0.12 + Math.random() * 0.4),
+        vx: (Math.random() - 0.5) * 0.25,
+        a: 0.12 + Math.random() * 0.45,
+        hue: 185 + Math.random() * 50
+      }));
+    };
+
+    const frame = () => {
+      ctx.clearRect(0, 0, w, h);
+      for (const d of dots) {
+        d.x += d.vx; d.y += d.vy;
+        if (d.y < -10) { d.y = h + 10; d.x = Math.random() * w; }
+        if (d.x < -10) d.x = w + 10;
+        if (d.x > w + 10) d.x = -10;
+        ctx.beginPath();
+        ctx.fillStyle = `hsla(${d.hue}, 92%, 62%, ${d.a})`;
+        ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      raf = requestAnimationFrame(frame);
+    };
+
+    size(); frame();
+    addEventListener("resize", () => { cancelAnimationFrame(raf); size(); frame(); });
+  })();
+
+  /* ------------------------------------------- 11 · WORD ROTATOR ---- */
+  (() => {
+    const host = $("#rotator");
+    if (!host) return;
+    const words = ["vous ressemble.", "dit je t'aime.", "fait rêver.", "تضوّي بيتك."];
+    host.innerHTML = words.map((w, i) =>
+      `<b class="grad-text${i === 0 ? " on" : ""}${/[\u0600-\u06FF]/.test(w) ? " ar" : ""}">${w}</b>`).join("");
+    const items = $$("b", host);
+    if (reduceMotion) return;
+    let i = 0;
+    setInterval(() => {
+      items[i].classList.remove("on");
+      items[i].classList.add("off");
+      const prev = i;
+      i = (i + 1) % items.length;
+      items[i].classList.remove("off");
+      items[i].classList.add("on");
+      setTimeout(() => items[prev].classList.remove("off"), 700);
+    }, 2600);
+  })();
+
+  /* ---------------------------------------------------- 12 · TOAST -- */
+  const toastEl = $("#toast");
+  const toast = toastEl ? new bootstrap.Toast(toastEl) : null;
+  const say = (msg, icon = "bi-check-circle-fill") => {
+    if (!toast) return;
+    $("#toastMsg").textContent = msg;
+    $(".toast-body i", toastEl).className = `bi ${icon} fs-5`;
+    toast.show();
+  };
+
+  /* ---------------------------------------------------- 13 · STORE -- */
+  const read = (k, f) => { try { return JSON.parse(localStorage.getItem(k)) ?? f; } catch { return f; } };
+  const store = {
+    cart: read("beteech.cart", []),
+    wish: read("beteech.wish", []),
+    save() {
+      localStorage.setItem("beteech.cart", JSON.stringify(this.cart));
+      localStorage.setItem("beteech.wish", JSON.stringify(this.wish));
+    }
+  };
+  const findProduct = (id) => PRODUCTS.find((p) => p.id === id);
+  const cartTotal = () => store.cart.reduce((a, l) => a + livePrice(findProduct(l.id)) * l.qty, 0);
+
+  /* Seules les lampes LED ont un socle ; les autres articles n'en
+     portent pas (clé de ligne « id| »).                            */
+  const pickSocle = (p, socle) => (isLamp(p) ? socleOf(socle || firstSocle()).key : "");
+  const socleLabel = (p, socle) => (isLamp(p) ? `socle ${socleName(socle).toLowerCase()}` : "");
+
+  /* Paniers enregistrés avant le socle unique et les finitions : on
+     recompose la clé de ligne, et les doublons fusionnent.          */
+  (function () {
+    const merged = [];
+    let changed = false;
+    store.cart.forEach((l) => {
+      const p = findProduct(l.id);
+      const socle = l.socle === "" || (p && !isLamp(p)) ? ""
+        : SOCLES.some((s) => s.key === l.socle) ? l.socle : SOCLES[0].key;
+      const key = `${l.id}|${socle}`;
+      if (key !== l.key || "color" in l) changed = true;
+      const twin = merged.find((m) => m.key === key);
+      if (twin) twin.qty += l.qty;
+      else merged.push({ key, id: l.id, socle, qty: l.qty });
+    });
+    if (changed) { store.cart = merged; store.save(); }
+  })();
+
+  function renderBadges() {
+    const n = store.cart.reduce((a, l) => a + l.qty, 0);
+    const c = $("#cartCount");
+    if (c) {
+      c.textContent = n;
+      c.classList.toggle("d-none", n === 0);
+      c.classList.remove("pop"); void c.offsetWidth; c.classList.add("pop");
+    }
+    const w = $("#wishCount");
+    if (w) {
+      w.textContent = store.wish.length;
+      w.classList.toggle("d-none", store.wish.length === 0);
+    }
+  }
+
+  function renderCart() {
+    const box = $("#cartLines");
+    if (!box) return;
+
+    if (!store.cart.length) {
+      box.innerHTML = `<div class="empty-cart">
+          <i class="bi bi-bag"></i>
+          <p class="mt-3 mb-1 display-font fs-5" style="color:var(--bt-fg)">Votre panier est vide</p>
+          <p class="small mb-0">Nos lampes gravées n'attendent que vous.</p>
+        </div>`;
+      $("#cartFoot").style.opacity = ".45";
+      $("#cartFoot").style.pointerEvents = "none";
+    } else {
+      box.innerHTML = store.cart.map((l, i) => {
+        const p = findProduct(l.id);
+        return `<div class="cart-line" style="animation-delay:${i * 60}ms">
+            <div class="cart-thumb">${productShot(p, { socle: l.socle, still: true })}</div>
+            <div class="flex-grow-1 min-w-0">
+              <div class="d-flex justify-content-between gap-2">
+                <div class="overflow-hidden">
+                  <div class="product-cat">${[p.cat, socleLabel(p, l.socle)].filter(Boolean).join(" · ")}</div>
+                  <a class="product-name d-block text-truncate" style="font-size:1rem" href="product.html?id=${p.id}">${p.name}</a>
+                </div>
+                <button class="btn p-0 text-muted-bt" data-remove="${l.key}" aria-label="Remove"><i class="bi bi-x-lg"></i></button>
+              </div>
+              <div class="d-flex justify-content-between align-items-center mt-2">
+                <div class="qty">
+                  <button data-qty="-1" data-key="${l.key}" aria-label="Decrease"><i class="bi bi-dash"></i></button>
+                  <span>${l.qty}</span>
+                  <button data-qty="1" data-key="${l.key}" aria-label="Increase"><i class="bi bi-plus"></i></button>
+                </div>
+                <strong>${money(livePrice(p) * l.qty)}</strong>
+              </div>
+            </div>
+          </div>`;
+      }).join("");
+      $("#cartFoot").style.opacity = "";
+      $("#cartFoot").style.pointerEvents = "";
+    }
+
+    const sub = cartTotal();
+    const ship = shipFor(sub);
+    $("#cartSub").textContent = money(sub);
+    $("#cartTotal").textContent = money(sub + ship);
+    const shipCell = $("#cartShip");
+    if (shipCell) shipCell.textContent = sub <= 0 ? "—" : ship ? money(ship) : "Offerte";
+
+    const bar = $("#shipBar"), msg = $("#shipMsg");
+    if (bar && msg) {
+      bar.style.width = `${clamp((sub / FREE_SETUP) * 100, 0, 100)}%`;
+      msg.textContent = sub >= FREE_SETUP
+        ? "Livraison offerte partout en Tunisie \u2713"
+        : `Plus que ${money(FREE_SETUP - sub)} pour la livraison offerte`;
+    }
+    renderBadges();
+  }
+
+  $("#cartLines")?.addEventListener("click", (e) => {
+    const rm = e.target.closest("[data-remove]");
+    const q  = e.target.closest("[data-qty]");
+    if (rm) {
+      store.cart = store.cart.filter((l) => l.key !== rm.dataset.remove);
+    } else if (q) {
+      const line = store.cart.find((l) => l.key === q.dataset.key);
+      if (!line) return;
+      line.qty += +q.dataset.qty;
+      if (line.qty < 1) store.cart = store.cart.filter((l) => l !== line);
+    } else return;
+    store.save();
+    renderCart();
+  });
+
+  function addToCart(id, { socle, qty = 1, from = null, silent = false } = {}) {
+    const p = findProduct(id);
+    if (!p) return;
+    const sc = pickSocle(p, socle);
+    const key = `${id}|${sc}`;
+    const line = store.cart.find((l) => l.key === key);
+    if (line) line.qty += qty; else store.cart.push({ key, id, socle: sc, qty });
+    store.save();
+    renderCart();
+    if (from) flyToCart(from, p, sc);
+    if (!silent) say(`${[p.name, socleLabel(p, sc)].filter(Boolean).join(" · ")} ajouté à votre panier`);
+  }
+
+  function flyToCart(sourceEl, p, socle) {
+    const target = $("#cartBtn");
+    if (!target || reduceMotion) return;
+    const a = sourceEl.getBoundingClientRect(), b = target.getBoundingClientRect();
+    const ghost = document.createElement("div");
+    ghost.className = "fly-ghost";
+    ghost.style.cssText = `left:${a.left}px;top:${a.top}px;width:${a.width}px;height:${a.height}px`;
+    ghost.innerHTML = productShot(p, { socle, still: true });
+    document.body.appendChild(ghost);
+    ghost.animate([
+      { transform: "translate(0,0) scale(1) rotate(0)", opacity: 1 },
+      { transform: `translate(${(b.left - a.left) * .5}px, ${(b.top - a.top) * .42 - 80}px) scale(.5) rotate(-10deg)`, opacity: .95, offset: .55 },
+      { transform: `translate(${b.left - a.left + b.width / 2 - a.width / 2}px, ${b.top - a.top + b.height / 2 - a.height / 2}px) scale(.06) rotate(12deg)`, opacity: 0 }
+    ], { duration: 950, easing: "cubic-bezier(.5,0,.25,1)" }).onfinish = () => ghost.remove();
+
+    setTimeout(() => {
+      target.animate([{ transform: "scale(1)" }, { transform: "scale(1.3)" }, { transform: "scale(1)" }],
+        { duration: 440, easing: "cubic-bezier(.34,1.56,.64,1)" });
+      sparkle(b.left + b.width / 2, b.top + b.height / 2, 16);
+    }, 900);
+  }
+
+  function toggleWish(id, btn) {
+    const i = store.wish.indexOf(id);
+    const on = i === -1;
+    if (on) store.wish.push(id); else store.wish.splice(i, 1);
+    store.save();
+    say(on ? "Ajouté à vos favoris" : "Retiré des favoris", on ? "bi-heart-fill" : "bi-heart");
+    if (btn) {
+      btn.classList.toggle("is-wished", on);
+      const ico = btn.querySelector("i");
+      if (ico) ico.className = `bi bi-heart${on ? "-fill" : ""}`;
+      if (on) {
+        const r = btn.getBoundingClientRect();
+        sparkle(r.left + r.width / 2, r.top + r.height / 2, 10);
+      }
+    }
+    renderBadges();
+    return on;
+  }
+
+  /* ----------------------------------------- 13b · CHOIX DU SOCLE -- */
+  /* Trois matières, un seul prix. Celle que l'atelier n'a plus en
+     magasin se désactive d'elle-même : on ne vend pas ce qu'on ne peut
+     pas fabriquer aujourd'hui.                                        */
+  function socleChips(active, glow) {
+    return SOCLES.map((s) => {
+      const free = socleReady(s.key);
+      return `<button type="button" class="socle-btn${s.key === active ? " active" : ""}${free ? "" : " is-out"}"
+        data-socle="${s.key}"${free ? "" : ' disabled aria-disabled="true"'}
+        title="${free ? s.hint : "Momentanément épuisé"}">
+        <span class="socle-media">${socleArt(s.key)}</span>
+        <span class="socle-name">${s.n}</span>
+        <span class="socle-meta">${free ? s.hint : "Épuisé"}</span>
+      </button>`;
+    }).join("");
+  }
+
+  /* L'atelier publie son magasin en direct : si la finition choisie vient
+     de s'épuiser, on bascule sur la première encore disponible.        */
+  addEventListener("bt:stock", (e) => {
+    applySocleStock(e.detail);
+    const box = $("#qvSocles");
+    if (!box || !qvState || !qvState.socle) return;
+    if (!socleReady(qvState.socle)) qvState.socle = firstSocle();
+    box.innerHTML = socleChips(qvState.socle);
+    qvPaint();
+  });
+
+  /* ----------------------------------------------- 14 · QUICK VIEW -- */
+  const qvModalEl = $("#quickView");
+  const qvModal = qvModalEl ? new bootstrap.Modal(qvModalEl) : null;
+  let qvState = null;
+
+  function qvPaint() {
+    const p = findProduct(qvState.id);
+    $("#qvMedia").innerHTML = productShot(p, { socle: qvState.socle });
+    const was = strikePrice(p);
+    $("#qvPrice").innerHTML = `${money(livePrice(p))}` +
+      (was ? `<span class="old">${money(was)}</span>` : "");
+  }
+
+  function openQuickView(id) {
+    const p = findProduct(id);
+    if (!p || !qvModal) return;
+    qvState = { id, socle: pickSocle(p) };
+
+    $("#qvCat").textContent = p.cat;
+    $("#qvName").textContent = p.name;
+    $("#qvAr").textContent = p.ar;
+    $("#qvStars").innerHTML = starHtml(p.rating);
+    $("#qvReviews").textContent = `${p.rating} · ${p.reviews} avis`;
+    $("#qvBlurb").textContent = p.blurb;
+    $("#qvMore").href = `product.html?id=${p.id}`;
+
+    $("#qvSocleBox")?.classList.toggle("d-none", !qvState.socle);
+    $("#qvSocles").innerHTML = qvState.socle ? socleChips(qvState.socle) : "";
+
+    qvPaint();
+    qvModal.show();
+  }
+
+  $("#qvSocles")?.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-socle]");
+    if (!b || b.disabled || !qvState) return;
+    qvState.socle = b.dataset.socle;
+    $("#qvSocles").innerHTML = socleChips(qvState.socle);
+    qvPaint();
+  });
+
+  $("#qvAdd")?.addEventListener("click", () => {
+    if (!qvState) return;
+    addToCart(qvState.id, { socle: qvState.socle, from: $("#qvMedia") });
+    qvModal.hide();
+  });
+
+  /* ------------------------------------------- 14b · COMMANDE ------- */
+  /* Short order form: nom et prénom · adresse complète · téléphone.
+     Reachable from the cart, from the quick view, from the product page
+     and in one tap from any card. Cash on delivery, no account needed.  */
+  const CUSTOMER_KEY = "beteech.customer";
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  const coModalEl = $("#checkout");
+  const coModal = coModalEl ? new bootstrap.Modal(coModalEl) : null;
+  let coLines = [], coFromCart = false;
+
+  /* Nom et adresse en format libre : on vérifie seulement que c'est rempli. */
+  const RULES = {
+    name: {
+      el: "#coName",
+      test: (v) => v.trim().length > 0,
+      msg: "Indiquez votre nom."
+    },
+    phone: {
+      el: "#coPhone",
+      test: (v) => /^(\+?216)?[2-59]\d{7}$/.test(v.replace(/[\s.()-]/g, "")),
+      msg: "Numéro tunisien à 8 chiffres — ex. 22 345 678."
+    },
+    addr: {
+      el: "#coAddr",
+      test: (v) => v.trim().length > 0,
+      msg: "Indiquez votre adresse de livraison."
+    }
+  };
+
+  function renderCoSummary() {
+    const box = $("#coSummary");
+    if (!box) return 0;
+    const sub = coLines.reduce((a, l) => a + livePrice(findProduct(l.id)) * l.qty, 0);
+    const ship = shipFor(sub);
+    box.innerHTML = coLines.map((l, i) => {
+      const p = findProduct(l.id);
+      return `<div class="co-item" style="animation-delay:${i * 55}ms">
+          <div class="co-thumb">${productShot(p, { socle: l.socle, still: true })}</div>
+          <div class="flex-grow-1 min-w-0">
+            <div class="product-cat">${p.cat}</div>
+            <div class="fw-bold text-truncate">${p.name}</div>
+            <div class="product-cat">${isLamp(p) ? `Socle ${socleName(l.socle).toLowerCase()} · quantité` : "Quantité"} ${l.qty}</div>
+          </div>
+          <strong class="flex-shrink-0">${money(livePrice(p) * l.qty)}</strong>
+        </div>`;
+    }).join("") +
+      `<div class="co-tot"><span>Sous-total</span><span>${money(sub)}</span></div>
+       <div class="co-tot"><span>Livraison</span><span>${ship ? money(ship) : "Offerte"}</span></div>
+       <div class="co-tot grand"><span>Total à payer</span><span>${money(sub + ship)}</span></div>`;
+    return sub + ship;
+  }
+
+  function setCoStep(n) {
+    $$("#coSteps .co-step").forEach((s) => s.classList.toggle("is-on", +s.dataset.step <= n));
+    $("#coStep1").classList.toggle("d-none", n !== 1);
+    $("#coStep2").classList.toggle("d-none", n !== 2);
+    $("#coTitle").textContent = n === 1 ? "Où devons-nous livrer ?" : "C'est noté !";
+    coModalEl.querySelector(".modal-content").scrollTop = 0;
+  }
+
+  function openCheckout(lines) {
+    if (!coModal) return;
+    if (!lines.length) { say("Votre panier est vide", "bi-bag"); return; }
+    coLines = lines;
+    renderCoSummary();
+    $$("#coStep1 .co-err").forEach((e) => (e.textContent = ""));
+    $$("#coForm .field-bt").forEach((f) => f.classList.remove("is-bad"));
+
+    const saved = read(CUSTOMER_KEY, null);
+    if (saved) {
+      $("#coName").value  = saved.name  || "";
+      $("#coPhone").value = saved.phone || "";
+      $("#coAddr").value  = saved.addr  || "";
+    }
+    setCoStep(1);
+    bootstrap.Offcanvas.getInstance($("#cartDrawer"))?.hide();
+    coModal.show();
+  }
+
+  /* Hand off from one modal to the other without stacking backdrops */
+  const handOff = (lines) => {
+    coFromCart = false;
+    if (qvModalEl?.classList.contains("show")) {
+      qvModalEl.addEventListener("hidden.bs.modal", () => openCheckout(lines), { once: true });
+      qvModal.hide();
+    } else {
+      openCheckout(lines);
+    }
+  };
+
+  $("#coForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+
+    let first = null;
+    for (const key in RULES) {
+      const { el, test, msg } = RULES[key];
+      const field = $(el);
+      const good = test(field.value);
+      field.classList.toggle("is-bad", !good);
+      $(`#coStep1 [data-err="${key}"]`).textContent = good ? "" : msg;
+      if (!good && !first) first = field;
+    }
+
+    if (first) {
+      first.focus();
+      first.animate([{ transform: "translateX(0)" }, { transform: "translateX(-8px)" },
+                     { transform: "translateX(8px)" }, { transform: "translateX(0)" }], { duration: 320 });
+      say("Vérifiez les champs en rouge", "bi-exclamation-circle-fill");
+      return;
+    }
+
+    const data = {
+      name:  $("#coName").value.trim().replace(/\s+/g, " "),
+      phone: $("#coPhone").value.trim(),
+      addr:  $("#coAddr").value.trim()
+    };
+    localStorage.setItem(CUSTOMER_KEY, JSON.stringify(data));
+
+    const total = renderCoSummary();
+    const d = new Date();
+    const stamp = `${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+    const ref = `BT-${stamp}-${Math.floor(1000 + Math.random() * 9000)}`;
+
+    /* Envoi vers Firestore : le dashboard admin suit la commande de bout
+       en bout. Hors connexion, store-bridge.js la met en file d'attente. */
+    const items = coLines.map((l) => {
+      const p = findProduct(l.id);
+      const lamp = isLamp(p);
+      return {
+        id: p.id, name: p.name, cat: p.cat, lamp,
+        socle: lamp ? socleOf(l.socle).key : "", socleName: lamp ? socleName(l.socle) : "",
+        qty: l.qty, price: livePrice(p), line: livePrice(p) * l.qty
+      };
+    });
+    const sub = items.reduce((a, i) => a + i.line, 0);
+    const order = {
+      ref, createdAt: d.toISOString(), status: "nouveau",
+      customer: data, items,
+      subtotal: sub, shipping: shipFor(sub), total,
+      payment: "livraison",
+      source: location.pathname.endsWith("product.html") ? "fiche produit" : "boutique"
+    };
+
+    const submitBtn = e.submitter;
+    if (submitBtn) submitBtn.disabled = true;
+    try { await window.BT_DB?.saveOrder(order); }
+    finally { if (submitBtn) submitBtn.disabled = false; }
+
+    $("#coDoneName").textContent = data.name.split(" ")[0];
+    $("#coDoneRef").textContent = ref;
+    $("#coDoneMsg").innerHTML =
+      `Commande de <strong>${money(total)}</strong> bien enregistrée. Nous préparons votre
+       colis et le livrons à : <em>${esc(data.addr)}</em>.`;
+
+    if (coFromCart) { store.cart = []; store.save(); renderCart(); }
+    setCoStep(2);
+
+    const r = $("#coStep2 .co-done-ring").getBoundingClientRect();
+    sparkle(r.left + r.width / 2, r.top + r.height / 2, 26);
+    say(`Commande ${ref} enregistrée`, "bi-bag-check-fill");
+  });
+
+  $("#checkoutBtn")?.addEventListener("click", () => {
+    coFromCart = true;
+    openCheckout(store.cart.map((l) => ({ id: l.id, color: l.color, socle: l.socle, qty: l.qty })));
+  });
+
+  $("#qvBuy")?.addEventListener("click", () => {
+    if (!qvState) return;
+    handOff([{ id: qvState.id, color: qvState.color, socle: qvState.socle, qty: 1 }]);
+  });
+
+  /* ------------------------------------- 14c · DEVIS SUR-MESURE ----- */
+  /* Les demandes partent vers la collection Firestore "quotes" et
+     alimentent le tableau de bord admin. Si le module Firebase n'a pas
+     pu se charger, on les conserve dans le navigateur pour ne rien perdre. */
+  const QUOTES_KEY = "beteech.quotes";
+
+  const qModalEl = $("#quote");
+  const qModal = qModalEl ? new bootstrap.Modal(qModalEl) : null;
+
+  const QUOTE_RULES = {
+    name:  { el: "#qName",  test: (v) => v.trim().length > 0, msg: "Indiquez votre nom." },
+    phone: { el: "#qPhone", test: (v) => /^(\+?216)?[2-59]\d{7}$/.test(v.replace(/[\s.()-]/g, "")), msg: "Numéro tunisien à 8 chiffres — ex. 22 345 678." },
+    email: { el: "#qEmail", test: (v) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v.trim()), msg: "Indiquez une adresse e-mail valide." },
+    addr:  { el: "#qAddr",  test: (v) => v.trim().length > 0, msg: "Indiquez votre adresse." },
+    need:  { el: "#qNeed",  test: (v) => v.trim().length > 0, msg: "Décrivez la pièce que vous souhaitez." }
+  };
+
+  async function saveQuote(quote) {
+    if (window.BT_DB) {
+      const res = await window.BT_DB.saveQuote(quote);
+      if (res.ok || res.queued) return;
+    }
+    const all = read(QUOTES_KEY, []);
+    all.push(quote);
+    localStorage.setItem(QUOTES_KEY, JSON.stringify(all));
+  }
+
+  function setQuoteStep(n) {
+    $("#qStep1").classList.toggle("d-none", n !== 1);
+    $("#qStep2").classList.toggle("d-none", n !== 2);
+    $("#qTitle").textContent = n === 1 ? "Parlez-nous de votre idée" : "Demande envoyée !";
+    qModalEl.querySelector(".modal-content").scrollTop = 0;
+  }
+
+  $("#quoteOpen")?.addEventListener("click", () => {
+    if (!qModal) return;
+    $$("#qStep1 .co-err").forEach((e) => (e.textContent = ""));
+    $$("#qForm .field-bt").forEach((f) => f.classList.remove("is-bad"));
+
+    const saved = read(CUSTOMER_KEY, null);
+    if (saved) {
+      $("#qName").value  = saved.name  || "";
+      $("#qPhone").value = saved.phone || "";
+      $("#qAddr").value  = saved.addr  || "";
+    }
+    setQuoteStep(1);
+    qModal.show();
+  });
+
+  $("#qForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+
+    let first = null;
+    for (const key in QUOTE_RULES) {
+      const { el, test, msg } = QUOTE_RULES[key];
+      const field = $(el);
+      const good = test(field.value);
+      field.classList.toggle("is-bad", !good);
+      $(`#qStep1 [data-qerr="${key}"]`).textContent = good ? "" : msg;
+      if (!good && !first) first = field;
+    }
+
+    if (first) {
+      first.focus();
+      first.animate([{ transform: "translateX(0)" }, { transform: "translateX(-8px)" },
+                     { transform: "translateX(8px)" }, { transform: "translateX(0)" }], { duration: 320 });
+      say("Vérifiez les champs en rouge", "bi-exclamation-circle-fill");
+      return;
+    }
+
+    const d = new Date();
+    const stamp = `${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+    const quote = {
+      ref: `DV-${stamp}-${Math.floor(1000 + Math.random() * 9000)}`,
+      createdAt: d.toISOString(),
+      status: "nouveau",
+      name:  $("#qName").value.trim().replace(/\s+/g, " "),
+      phone: $("#qPhone").value.trim(),
+      email: $("#qEmail").value.trim(),
+      addr:  $("#qAddr").value.trim(),
+      need:  $("#qNeed").value.trim()
+    };
+
+    const submitBtn = e.submitter;
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      await saveQuote(quote);
+    } catch {
+      /* Dernier recours : on garde la demande en local pour ne rien perdre. */
+      const all = read(QUOTES_KEY, []);
+      all.push({ ...quote, pending: true });
+      localStorage.setItem(QUOTES_KEY, JSON.stringify(all));
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+
+    localStorage.setItem(CUSTOMER_KEY, JSON.stringify({
+      name: quote.name, phone: quote.phone, addr: quote.addr
+    }));
+
+    $("#qDoneName").textContent = quote.name.split(" ")[0];
+    $("#qDoneRef").textContent = quote.ref;
+    $("#qDoneMsg").innerHTML =
+      `Votre demande de devis est bien enregistrée. Notre atelier vous répond sur
+       <strong>${esc(quote.email)}</strong> sous 48 h ouvrées.`;
+
+    $("#qNeed").value = "";
+    setQuoteStep(2);
+
+    const r = $("#qStep2 .co-done-ring").getBoundingClientRect();
+    sparkle(r.left + r.width / 2, r.top + r.height / 2, 26);
+    say(`Demande ${quote.ref} envoyée`, "bi-send-check-fill");
+  });
+
+  /* -------------------------------------------- 15 · CARD TEMPLATE -- */
+  function cardHtml(p) {
+    const wished = store.wish.includes(p.id);
+    const label = p.promo ? (p.promoLabel || `−${Math.round((1 - livePrice(p) / p.price) * 100)}%`) : p.badge;
+    const badgeCls = p.promo ? "hot" : /^[-−]/.test(p.badge) ? "hot" : /nouveau/i.test(p.badge) ? "new" : "";
+    const badge = label ? `<span class="tag ${badgeCls}">${label}</span>` : "";
+    const now = livePrice(p);
+    const was = strikePrice(p);
+    return `
+    <div class="col-6 col-lg-4 col-xxl-3 product-col" data-cat="${p.cat}" data-price="${now}" data-rating="${p.rating}">
+      <article class="product-card" data-card="${p.id}">
+        <a class="product-media" href="product.html?id=${p.id}" aria-label="${p.name}">
+          ${productShot(p)}
+          <span class="shine"></span>
+        </a>
+        <div class="tagline">${badge}<span class="tag">${p.cat}</span></div>
+        <div class="quick-actions">
+          <button data-wish="${p.id}" class="${wished ? "is-wished" : ""}" aria-label="Ajouter aux favoris"><i class="bi bi-heart${wished ? "-fill" : ""}"></i></button>
+          <button data-qv="${p.id}" aria-label="Aperçu rapide"><i class="bi bi-eye"></i></button>
+          <button data-buy="${p.id}" aria-label="Commander maintenant"><i class="bi bi-lightning-charge"></i></button>
+        </div>
+        <div class="media-cta">
+          <button class="btn-bt btn-glow" data-add="${p.id}" data-ripple><i class="bi bi-bag-plus"></i> Ajouter</button>
+        </div>
+        <div class="product-body">
+          <div class="d-flex justify-content-between align-items-center">
+            <span class="product-cat">${p.cat}</span>
+            <span class="stars">${starHtml(p.rating)}</span>
+          </div>
+          <a class="product-name" href="product.html?id=${p.id}">${p.name}</a>
+          <div class="product-ar">${p.ar}</div>
+          <div class="d-flex justify-content-between align-items-center mt-auto pt-2">
+            <span class="price">${money(now)}${was ? `<span class="old">${money(was)}</span>` : ""}</span>
+            ${isLamp(p)
+              ? `<span class="swatches" title="Socle RGB 7 couleurs">${[LED_HEX[0], LED_HEX[3], LED_HEX[6]].map((c) => `<i style="background:${c}"></i>`).join("")}</span>`
+              : `<span class="kind-ico" title="${p.cat}"><i class="bi bi-${roomIcon(p.cat)}"></i></span>`}
+          </div>
+        </div>
+      </article>
+    </div>`;
+  }
+
+  /* -------------------------------------------------- 16 · HOME ----- */
+  function initHome() {
+    const grid = $("#grid");
+    if (!grid) return;
+
+    /* Vitrine d'ouverture : la première lampe publiée. Tant que le
+       catalogue est vide, la carte reste en sommeil.                */
+    const heroCard = $("#heroCard");
+    function paintHero() {
+      const hero = PRODUCTS.find((p) => !p.hidden);
+      heroCard?.classList.toggle("d-none", !hero);
+      if (!hero) return;
+      heroCard.dataset.id = hero.id;
+      $("#heroArt").innerHTML = productShot(hero);
+      $("#heroName").textContent = hero.name;
+      $("#heroPrice").textContent = money(livePrice(hero));
+    }
+    paintHero();
+    heroCard?.addEventListener("click", () => {
+      if (heroCard.dataset.id) openQuickView(heroCard.dataset.id);
+    });
+
+    /* Marquees */
+    const a = ["Gravure laser CO2", "Plexiglass gravé", "Bouton tactile", "100% fait main", "Produit tunisien", "Sur-mesure 48h", "RGB 7 couleurs"];
+    const b = ["حــب", "ثنائي", "ألعاب", "أنمي", "عائلة", "روحاني", "زفــاف", "هــدية"];
+    $("#marquee").innerHTML  = [...a, ...a, ...a, ...a].map((w) => `<span>${w} <i class="bi bi-asterisk"></i></span>`).join("");
+    $("#marquee2").innerHTML = [...b, ...b, ...b, ...b, ...b, ...b].map((w) => `<span class="ar">${w} <i class="bi bi-diamond-fill"></i></span>`).join("");
+
+    /* Les deux galeries d'univers : vignettes et bande épinglée. */
+    function renderRooms() {
+      $("#catGrid").innerHTML = ROOMS.map((r, i) => `
+        <div class="col-6 col-lg-4 col-xl-3" data-reveal style="--rd:${i * 0.07}s">
+          <a class="cat-tile" href="#collection" data-cat-jump="${r.key}">
+            ${sceneArt(r)}
+            <span class="cat-go"><i class="bi bi-arrow-up-right"></i></span>
+            <div class="cat-body">
+              <div class="cat-ar ar">${r.ar}</div>
+              <h3>${r.key}</h3>
+              <span class="cat-count"><i class="bi bi-${r.lamp === false ? itemIconOf(r.icon).key : "lightbulb"}"></i><span data-room-count="${r.key}" data-room-kind="${r.lamp === false ? "other" : "lamp"}"></span></span>
+            </div>
+          </a>
+        </div>`).join("");
+
+      $("#roomsTrack").innerHTML = ROOMS.map((r, i) => `
+        <a class="room-card" href="#collection" data-cat-jump="${r.key}">
+          ${sceneArt(r)}
+          <span class="room-index">${String(i + 1).padStart(2, "0")}</span>
+          <div class="room-body">
+            <div class="ar fs-5" style="opacity:.85">${r.ar}</div>
+            <h3>${r.key}</h3>
+            <p class="mb-0 small" style="color:rgba(225,238,255,.8)"><span data-room-count="${r.key}" data-room-kind="${r.lamp === false ? "other" : "lamp"}" data-room-long></span></p>
+          </div>
+        </a>`).join("");
+    }
+    renderRooms();
+
+    /* Grid */
+    let visible = 8;
+    const applyView = () => {
+      const cat = $("#filters .chip.active")?.dataset.filter || "Tout";
+      const sort = $("#sortBy").value;
+      let cols = $$(".product-col", grid);
+
+      cols.sort((x, y) => {
+        if (sort === "low")    return x.dataset.price - y.dataset.price;
+        if (sort === "high")   return y.dataset.price - x.dataset.price;
+        if (sort === "rating") return y.dataset.rating - x.dataset.rating;
+        return 0;
+      }).forEach((c) => grid.appendChild(c));
+
+      let shown = 0;
+      $$(".product-col", grid).forEach((c) => {
+        const match = cat === "Tout" || c.dataset.cat === cat;
+        const show = match && shown < visible;
+        if (match) shown++;
+        c.classList.toggle("is-hidden", !show);
+        if (show) {
+          c.classList.remove("is-entering"); void c.offsetWidth; c.classList.add("is-entering");
+          c.style.animationDelay = `${Math.min(shown, 8) * 48}ms`;
+        }
+      });
+
+      const total = PRODUCTS.filter((p) => !p.hidden && (cat === "Tout" || p.cat === cat)).length;
+      $("#loadMore").parentElement.classList.toggle("d-none", visible >= total);
+    };
+
+    /* Filtres + grille : reconstruits si le dashboard modifie le catalogue */
+    function renderCatalog() {
+      const active = $("#filters .chip.active")?.dataset.filter || "Tout";
+      const live = PRODUCTS.filter((p) => !p.hidden);
+
+      /* Univers dans l'ordre de l'atelier, chacun avec son nombre
+         d'articles ; lampes LED et autres articles sont regroupés. */
+      const count = {};
+      live.forEach((p) => { count[p.cat] = (count[p.cat] || 0) + 1; });
+      const order = ROOMS.map((r) => r.key);
+      const cats = Object.keys(count).sort((x, y) =>
+        ((order.indexOf(x) + 1) || 1e3) - ((order.indexOf(y) + 1) || 1e3));
+      const lamps = cats.filter((c) => isLamp({ cat: c }));
+      const items = cats.filter((c) => !isLamp({ cat: c }));
+      const mixed = lamps.length > 0 && items.length > 0;
+
+      const chip = (c, icon, n) =>
+        `<button class="chip${c === active ? " active" : ""}" data-filter="${c}">` +
+        `${icon ? `<i class="bi bi-${icon}"></i>` : ""}<span>${c}</span><span class="chip-n">${n}</span></button>`;
+      const group = (label, icon) =>
+        `<span class="chip-group" role="presentation"><i class="bi bi-${icon}"></i>${label}</span>`;
+
+      $("#filters").classList.toggle("d-none", !live.length);
+      $("#filters").innerHTML =
+        chip("Tout", "grid-3x3-gap", live.length) +
+        (mixed ? group("Lampes LED", "lightbulb") : "") +
+        lamps.map((c) => chip(c, mixed ? "" : "lightbulb", count[c])).join("") +
+        (mixed ? group("Autres articles", "box-seam") : "") +
+        items.map((c) => chip(c, roomIcon(c), count[c])).join("");
+      if (!$("#filters .chip.active")) $("#filters .chip")?.classList.add("active");
+
+      grid.innerHTML = live.length
+        ? live.map(cardHtml).join("")
+        : `<div class="col-12"><div class="empty-cart">
+             <i class="bi bi-lightbulb"></i>
+             <p class="mt-3 mb-1 display-font fs-5" style="color:var(--bt-fg)">Catalogue en préparation</p>
+             <p class="small mb-0">Nos premières lampes arrivent très bientôt.</p>
+           </div></div>`;
+      $$(".product-card", grid).forEach((c) => bindTilt(c, 6));
+      applyView();
+    }
+    renderCatalog();
+
+    /* Prix, promos ou descriptions édités dans le dashboard admin */
+    addEventListener("bt:products", (e) => {
+      applyProductOverrides(e.detail);
+      paintHero();
+      renderCatalog();
+      renderDeals();
+      paintRoomCounts();
+    });
+
+    /* Univers créés, renommés ou retirés dans le dashboard admin
+       (déjà appliqués par l'écouteur global) : la nature lampe / autre
+       article redessine aussi les fiches et les filtres.            */
+    addEventListener("bt:categories", () => {
+      paintHero();
+      renderCatalog();
+      renderDeals();
+      renderRooms();
+      paintRoomCounts();
+      observeReveals();
+      driveRooms();
+    });
+
+    $("#filters").addEventListener("click", (e) => {
+      const b = e.target.closest(".chip");
+      if (!b) return;
+      $$("#filters .chip").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      /* Sur mobile les filtres défilent : le choix revient au centre. */
+      const rail = $("#filters");
+      if (rail.scrollWidth > rail.clientWidth) {
+        rail.scrollTo({ left: b.offsetLeft - (rail.clientWidth - b.offsetWidth) / 2, behavior: reduceMotion ? "auto" : "smooth" });
+      }
+      visible = 8;
+      applyView();
+    });
+    $("#sortBy").addEventListener("change", applyView);
+    $("#loadMore").addEventListener("click", () => { visible = PRODUCTS.length; applyView(); });
+
+    /* Category tile → filter the grid */
+    $("#catGrid").addEventListener("click", (e) => {
+      const t = e.target.closest("[data-cat-jump]");
+      if (!t) return;
+      const chip = $$("#filters .chip").find((c) => c.dataset.filter === t.dataset.catJump);
+      if (chip) chip.click();
+    });
+
+    /* Studio + panneau promos : piloté par les fiches marquées « promo »
+       dans le dashboard, avec repli sur les premières lampes publiées. */
+    function renderDeals() {
+      const live = PRODUCTS.filter((p) => !p.hidden);
+      const flagged = live.filter((p) => p.promo);
+      const picks = (flagged.length ? flagged : live).slice(0, 4);
+
+      $("#offer")?.classList.toggle("d-none", !picks.length);
+      if (live[0]) $("#studioArt").innerHTML = productShot(live[0]);
+      if (!picks.length) return;
+
+      $("#dealArt").innerHTML = picks.map((p) => {
+        const now = p.promo ? livePrice(p) : Math.round(p.price * 0.8);
+        return `
+        <div class="col-6">
+          <div class="deal-mini" data-qv="${p.id}">${productShot(p)}</div>
+          <div class="small mt-2 text-truncate" style="color:rgba(225,238,255,.8)">${p.name}</div>
+          <div class="fw-bold" style="color:#fff">${money(now)}
+            <span class="text-decoration-line-through fw-normal" style="color:rgba(200,220,255,.45);font-size:.85em">${money(p.price)}</span>
+          </div>
+        </div>`;
+      }).join("");
+    }
+    renderDeals();
+
+    /* Les deux galeries d'univers annoncent le nombre réel de modèles. */
+    function paintRoomCounts() {
+      $$("[data-room-count]").forEach((el) => {
+        const n = roomCount(el.dataset.roomCount);
+        const long = el.hasAttribute("data-room-long");
+        const s = n > 1 ? "s" : "";
+        const lamp = el.dataset.roomKind !== "other";
+        el.textContent = !n
+          ? (long ? "Bientôt dans l'atelier" : "Bientôt")
+          : lamp
+            ? `${n} modèle${s}${long ? ` gravé${s} au laser` : ""}`
+            : `${n} article${s}${long ? ` disponible${s}` : ""}`;
+      });
+    }
+    paintRoomCounts();
+
+    const roomsSec = $("#rooms"), track = $("#roomsTrack");
+    const driveRooms = () => {
+      if (innerWidth < 992) { track.style.transform = ""; return; }
+      const span = roomsSec.offsetHeight - innerHeight;
+      const p = clamp(-roomsSec.getBoundingClientRect().top / (span || 1), 0, 1);
+      const dist = Math.max(0, track.scrollWidth - innerWidth + 64);
+      track.style.transform = `translate3d(${(-p * dist).toFixed(1)}px,0,0)`;
+    };
+    addEventListener("scroll", driveRooms, { passive: true });
+    addEventListener("resize", driveRooms);
+    driveRooms();
+
+    $("#roomsTrack").addEventListener("click", (e) => {
+      const t = e.target.closest("[data-cat-jump]");
+      if (!t) return;
+      const chip = $$("#filters .chip").find((c) => c.dataset.filter === t.dataset.catJump);
+      if (chip) chip.click();
+    });
+
+    /* Countdown */
+    const deadline = (() => {
+      const k = "beteech.deadline";
+      let v = +localStorage.getItem(k);
+      if (!v || v < Date.now()) { v = Date.now() + 3 * 864e5 + 7 * 36e5; localStorage.setItem(k, v); }
+      return v;
+    })();
+    const pad = (n) => String(Math.max(0, n)).padStart(2, "0");
+    const prev = {};
+    const tickClock = () => {
+      const d = Math.max(0, deadline - Date.now());
+      const vals = {
+        d: pad(Math.floor(d / 864e5)),
+        h: pad(Math.floor(d / 36e5) % 24),
+        m: pad(Math.floor(d / 6e4) % 60),
+        s: pad(Math.floor(d / 1e3) % 60)
+      };
+      for (const k in vals) {
+        if (prev[k] === vals[k]) continue;
+        prev[k] = vals[k];
+        const el = $(`[data-cd='${k}']`);
+        if (!el) continue;
+        el.textContent = vals[k];
+        el.classList.remove("tick"); void el.offsetWidth; el.classList.add("tick");
+      }
+    };
+    tickClock();
+    setInterval(tickClock, 1000);
+
+    $("#searchBtn")?.addEventListener("click", () => {
+      $("#collection").scrollIntoView({ behavior: "smooth" });
+      say("Parcourez la collection ci-dessous", "bi-search");
+    });
+
+    observeReveals();
+    observeCounters();
+  }
+
+  /* --------------------------------------------------- 17 · PDP ----- */
+  function initPdp() {
+    const main = $("#pdpMain");
+    if (!main) return;
+
+    const id = new URLSearchParams(location.search).get("id");
+    const p = findProduct(id);
+    if (!p) {
+      /* Le catalogue vient du dashboard : s'il n'est pas encore là, on
+         attend le premier flux plutôt que d'annoncer une absence.    */
+      if (!PRODUCTS.length) {
+        addEventListener("bt:products", (e) => {
+          applyProductOverrides(e.detail);
+          initPdp();
+        }, { once: true });
+        return;
+      }
+      main.innerHTML = "";
+      $("#pdpName").textContent = "Lampe introuvable";
+      $("#pdpBlurb").textContent = "Cette référence n'est plus au catalogue.";
+      return;
+    }
+    const state = { socle: pickSocle(p), qty: 1, frame: 0 };
+
+    /* La finition ne change pas le prix : seule la quantité le fait. */
+    const syncPrice = () => {
+      const now = livePrice(p), was = strikePrice(p);
+      $("#pdpPrice").textContent = money(now);
+      $("#pdpOld").textContent = was > now ? money(was) : "";
+      $("#pdpSave").textContent = was > now ? `Vous économisez ${money(was - now)}` : "";
+      $("#pdpSave").classList.toggle("d-none", !(was > now));
+      $("#pdpAddPrice").textContent = money(now * state.qty);
+    };
+
+    /* Tout ce que le dashboard peut changer sur la fiche. */
+    const paintInfo = () => {
+      document.title = `${p.name} — BE_TEECH · بيتك`;
+      $("#pdpCrumbCat").textContent = p.cat;
+      $("#pdpCrumbName").textContent = p.name;
+      $("#pdpCat").textContent = p.cat;
+      $("#pdpName").textContent = p.name;
+      $("#pdpAr").textContent = p.ar;
+      $("#pdpBlurb").textContent = p.blurb;
+      $("#pdpStars").innerHTML = starHtml(p.rating);
+      $("#pdpReviews").textContent = `${p.rating} · ${p.reviews} avis`;
+      $("#pdpTag").textContent = (p.promo && (p.promoLabel || "En promo")) || p.badge || "Fait main";
+      syncPrice();
+    };
+    paintInfo();
+
+    /* Gallery */
+    let frames = productGallery(p, state.socle);
+    const paint = (i) => {
+      state.frame = Math.min(i, frames.length - 1);
+      main.querySelector(":scope > svg, :scope > .product-shot")?.remove();
+      main.insertAdjacentHTML("afterbegin", frames[state.frame]);
+      $$("#pdpThumbs .pdp-thumb").forEach((t, j) => t.classList.toggle("active", state.frame === j));
+    };
+    const paintAll = () => {
+      $("#pdpThumbs").innerHTML = frames.map((f, i) => `<div class="pdp-thumb" data-frame="${i}">${f}</div>`).join("");
+      paint(state.frame);
+    };
+    paintAll();
+
+    /* La fiche ne transporte qu'une vignette : les photos pleine taille
+       sont lues \u00e0 part, une fois le pont Firestore pr\u00eat.              */
+    const loadShots = () => {
+      if (!p.images?.length || p.shots?.length) return;
+      if (!window.BT_DB?.productImages) { addEventListener("load", loadShots, { once: true }); return; }
+      const ids = p.images.slice();
+      window.BT_DB.productImages(ids).then((srcs) => {
+        if (ids.join() !== p.images.join()) return;
+        const shots = srcs.map(safeImg).filter(Boolean);
+        if (!shots.length) return;
+        p.shots = shots;
+        frames = productGallery(p, state.socle);
+        paintAll();
+      }).catch((err) => console.warn("[PDP] photos non charg\u00e9es :", err?.message || err));
+    };
+    loadShots();
+
+    /* La fiche \u00e9dit\u00e9e au dashboard se remet \u00e0 jour sans recharger. */
+    addEventListener("bt:products", (e) => {
+      applyProductOverrides(e.detail);
+      const fresh = findProduct(id);
+      if (!fresh) return;
+      const same = (fresh.images || []).join() === (p.images || []).join();
+      Object.assign(p, fresh, { shots: same ? p.shots : [] });
+      paintInfo();
+      paintKind();
+      frames = productGallery(p, state.socle);
+      paintAll();
+      loadShots();
+    });
+
+    $("#pdpThumbs").addEventListener("click", (e) => {
+      const t = e.target.closest("[data-frame]");
+      if (t) paint(+t.dataset.frame);
+    });
+
+    /* Hover zoom */
+    if (!coarse) {
+      main.addEventListener("mousemove", (e) => {
+        const r = main.getBoundingClientRect();
+        const svg = main.querySelector(":scope > svg, :scope > .product-shot");
+        if (!svg) return;
+        svg.style.transformOrigin =
+          `${((e.clientX - r.left) / r.width) * 100}% ${((e.clientY - r.top) / r.height) * 100}%`;
+        main.classList.add("zoomed");
+      });
+      main.addEventListener("mouseleave", () => main.classList.remove("zoomed"));
+    }
+
+    /* Options */
+    const paintSocles = () => {
+      if (!state.socle) return;
+      $("#pdpSocles").innerHTML = socleChips(state.socle);
+      $("#pdpSocleName").textContent = socleName(state.socle);
+    };
+    paintSocles();
+
+    $("#pdpSocles").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-socle]");
+      if (!b || b.disabled) return;
+      state.socle = b.dataset.socle;
+      paintSocles();
+      frames = productGallery(p, state.socle);
+      paintAll();
+    });
+
+    addEventListener("bt:stock", () => {
+      if (!state.socle) return;
+      if (!socleReady(state.socle)) {
+        state.socle = firstSocle();
+        frames = productGallery(p, state.socle);
+        paintAll();
+      }
+      paintSocles();
+    });
+
+    /* Quantity */
+    const syncQty = () => {
+      $("#pdpQtyVal").textContent = state.qty;
+      syncPrice();
+    };
+    $("#pdpQty").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-step]");
+      if (!b) return;
+      state.qty = clamp(state.qty + +b.dataset.step, 1, 9);
+      syncQty();
+    });
+    syncQty();
+
+    $("#pdpAdd").addEventListener("click", () =>
+      addToCart(p.id, { socle: state.socle, qty: state.qty, from: main }));
+
+    $("#pdpBuy")?.addEventListener("click", () => {
+      coFromCart = false;
+      openCheckout([{ id: p.id, socle: state.socle, qty: state.qty }]);
+    });
+
+    const wishBtn = $("#pdpWish");
+    const syncWish = () => {
+      const on = store.wish.includes(p.id);
+      wishBtn.classList.toggle("is-wished", on);
+      wishBtn.querySelector("i").className = `bi bi-heart${on ? "-fill" : ""}`;
+      wishBtn.style.background = on ? "var(--grad-brand)" : "";
+      wishBtn.style.color = on ? "#fff" : "";
+      wishBtn.style.borderColor = on ? "transparent" : "";
+    };
+    wishBtn.addEventListener("click", () => { toggleWish(p.id, null); syncWish(); });
+    syncWish();
+
+    /* Specs — celles d'une lampe LED, ou une fiche générique. */
+    const paintSpecs = () => {
+      const specs = isLamp(p) ? [
+        ["Matière", p.cat === "Déco Bois" ? "Bois stratifié verni" : "Plexiglass acrylique"],
+        ["Gravure", "Laser CO2 · trait fin"],
+        ["Socle", "Socle lumineux compact · bouton tactile intégré"],
+        ["Éclairage", "LED RGB 7 couleurs · modes au bouton tactile"],
+        ["Alimentation", "USB (câble fourni) ou piles (non fournies)"],
+        ["Atelier", "Tunis, Tunisie · 100% fait main"],
+        ["Personnalisation", "Une touche unique pour votre design"],
+        ["Référence", p.id.toUpperCase()]
+      ] : [
+        ["Univers", p.cat],
+        ["Expédition", "Sous 24 à 48 h · 24 gouvernorats"],
+        ["Paiement", "À la livraison"],
+        ["Référence", p.id.toUpperCase()]
+      ];
+      $("#pdpSpecs").innerHTML = specs.map(([k, v]) => `
+        <div class="col-sm-6">
+          <div class="d-flex justify-content-between border-bottom py-2" style="border-color:var(--bt-line)!important">
+            <span class="product-cat">${k}</span><strong>${v}</strong>
+          </div>
+        </div>`).join("");
+    };
+
+    /* Nature de la fiche : une lampe LED se choisit avec son socle, un
+       autre article non. Rejoué si l'atelier change l'univers.      */
+    const paintKind = () => {
+      const lamp = isLamp(p);
+      $("#pdpBuyBox")?.classList.toggle("is-item", !lamp);
+      if (lamp && !state.socle) state.socle = firstSocle();
+      if (!lamp) state.socle = "";
+      paintSocles();
+      paintSpecs();
+    };
+    paintKind();
+
+    addEventListener("bt:categories", () => {
+      paintKind();
+      frames = productGallery(p, state.socle);
+      paintAll();
+    });
+
+    /* Related — same universe first */
+    const related = [...PRODUCTS.filter((x) => !x.hidden && x.id !== p.id && x.cat === p.cat),
+                     ...PRODUCTS.filter((x) => !x.hidden && x.id !== p.id && x.cat !== p.cat)].slice(0, 4);
+    $("#related").innerHTML = related.map(cardHtml).join("");
+    $$("#related .product-card").forEach((c) => bindTilt(c, 6));
+    observeReveals();
+  }
+
+  /* ------------------------------------------ 18 · SPOTLIGHT GLOW --- */
+  document.addEventListener("mousemove", (e) => {
+    const card = e.target.closest(".product-card");
+    if (!card) return;
+    const r = card.getBoundingClientRect();
+    card.style.setProperty("--mx", `${e.clientX - r.left}px`);
+    card.style.setProperty("--my", `${e.clientY - r.top}px`);
+  }, { passive: true });
+
+  /* ------------------------------------------- 19 · EVENT ROUTING --- */
+  document.addEventListener("click", (e) => {
+    const add = e.target.closest("[data-add]");
+    if (add) {
+      e.preventDefault();
+      const card = add.closest(".product-card");
+      addToCart(add.dataset.add, { from: card?.querySelector(".product-media") || add });
+      return;
+    }
+    const qv = e.target.closest("[data-qv]");
+    if (qv) { e.preventDefault(); openQuickView(qv.dataset.qv); return; }
+
+    const buy = e.target.closest("[data-buy]");
+    if (buy) {
+      e.preventDefault();
+      const p = findProduct(buy.dataset.buy);
+      if (p) handOff([{ id: p.id, socle: pickSocle(p), qty: 1 }]);
+      return;
+    }
+
+    const wish = e.target.closest("[data-wish]");
+    if (wish) { e.preventDefault(); toggleWish(wish.dataset.wish, wish); return; }
+  });
+
+  $("#wishBtn")?.addEventListener("click", () =>
+    say(store.wish.length ? `${store.wish.length} modèle(s) en favoris` : "Aucun favori pour l'instant", "bi-heart-fill"));
+
+  /* -------------------------------------------------- 20 · START ---- */
+  /* Les univers (et leur nature lampe / autre article) arrivent du
+     dashboard : appliqués ici avant les écouteurs de chaque page.  */
+  addEventListener("bt:categories", (e) => {
+    applyCategories(e.detail);
+    renderCart();
+  });
+
+  initHome();
+  initPdp();
+  renderCart();
+})();
