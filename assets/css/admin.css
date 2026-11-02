@@ -211,8 +211,9 @@ body.nav-open .adm-backdrop { opacity: 1; pointer-events: auto; }
   background: var(--bt-glass); backdrop-filter: blur(16px) saturate(140%);
   border-bottom: 1px solid var(--bt-line);
 }
-.adm-top h1 { font-family: var(--bt-display); font-size: 1.35rem; margin: 0; letter-spacing: -.02em; }
+.adm-top h1 { font-family: var(--bt-display); font-size: 1.35rem; margin: 0; letter-spacing: -.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .adm-top .sub { font-size: .72rem; color: var(--bt-fg-muted); }
+.min-w-0 { min-width: 0; }
 
 .adm-body { padding: 1.5rem; flex: 1 1 auto; }
 .view[hidden] { display: none !important; }
@@ -256,6 +257,9 @@ body.nav-open .adm-backdrop { opacity: 1; pointer-events: auto; }
 .kpi .delta { font-size: .74rem; font-weight: 700; margin-top: .4rem; }
 .kpi .delta.up { color: var(--ok); }
 .kpi .delta.down { color: var(--bad); }
+.kpi .note { font-size: .72rem; color: var(--bt-fg-muted); margin-top: .3rem; line-height: 1.35; }
+.kpi.neg .val { color: var(--bad); }
+.kpi.warn .ico { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
 
 /* ============================ 06 · PANNEAUX =========================== */
 .panel {
@@ -286,7 +290,24 @@ table.adm-table.wide { min-width: 760px; }
 .adm-table tbody tr:hover { background: var(--bt-bg-sunk); }
 .adm-table .ref { font-weight: 800; letter-spacing: .02em; }
 .adm-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.adm-table .acts { display: flex; gap: .35rem; justify-content: flex-end; }
+/* Cellule d'actions : reste une vraie cellule (un display:flex sur un
+   <td> casse la grille du tableau) ; les boutons s'alignent en ligne. */
+.adm-table td.acts { text-align: right; white-space: nowrap; width: 1%; }
+.adm-table td.acts > * + * { margin-left: .35rem; }
+.adm-table td.acts .icon-btn { display: inline-grid; vertical-align: middle; }
+.icon-btn.sm { width: 34px; height: 34px; flex: 0 0 34px; border-radius: 11px; }
+.icon-btn:disabled { opacity: .4; cursor: not-allowed; transform: none; border-color: var(--bt-line); }
+
+/* « lead » marque la cellule-titre des cartes mobiles ; on neutralise
+   le style .lead de Bootstrap (1.25rem, graisse 300) sur ordinateur. */
+.adm-table td.lead { font-size: inherit; font-weight: 600; }
+.adm-table td.ref.lead { font-weight: 800; }
+.adm-table td[data-label="Date"], .adm-table td[data-label="Soldée le"] { white-space: nowrap; }
+
+.adm-table tr.is-open { background: var(--bt-bg-sunk); }
+.adm-table tr.row-link { cursor: pointer; }
+.adm-table tr.row-link:focus-visible { outline: 2px solid var(--bt-accent); outline-offset: -2px; }
+.adm-table tr.row-link:hover .icon-btn { border-color: var(--bt-accent); color: var(--bt-accent); }
 
 .detail-row > td { background: var(--bt-bg-sunk); padding: 1rem 1.25rem; }
 .detail-grid { display: grid; gap: .9rem; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
@@ -591,6 +612,82 @@ table.adm-table.wide { min-width: 760px; }
 
 .shot.is-busy { opacity: .5; }
 
+/* ==================== 10c · OUTILS, FILTRES, ARCHIVES ================= */
+/* Entête de panneau : titre + sous-titre à gauche, outils à droite. */
+.head-title { display: grid; gap: .1rem; min-width: 0; flex: 1 1 200px; }
+.head-title h2 { text-transform: none; }
+.head-title .sub { font-size: .74rem; color: var(--bt-fg-muted); line-height: 1.35; }
+.head-title .sub.warn-text { color: var(--warn); font-weight: 700; }
+
+.tools {
+  display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: .5rem;
+  flex: 0 1 auto; margin-left: auto; min-width: 0;
+}
+.tools .search-bt { flex: 1 1 220px; max-width: 300px; }
+.tools .sel-status { min-height: 36px; }
+.sel-month { min-width: 168px; text-transform: capitalize; }
+
+/* Pastilles de filtre par statut */
+.chips {
+  display: flex; gap: .4rem; padding: .7rem 1.25rem;
+  overflow-x: auto; scrollbar-width: thin;
+  border-bottom: 1px solid var(--bt-line-soft);
+  -webkit-overflow-scrolling: touch;
+}
+.chips:empty { display: none; }
+.chip {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: .45rem;
+  border: 1px solid var(--bt-line); background: var(--bt-bg-elev); color: var(--bt-fg);
+  border-radius: 999px; padding: .34rem .5rem .34rem .8rem;
+  font-size: .74rem; font-weight: 700; cursor: pointer; white-space: nowrap;
+  transition: border-color .2s var(--ease), background .2s var(--ease), color .2s;
+}
+.chip .n {
+  min-width: 1.5rem; padding: .05rem .4rem; border-radius: 999px; text-align: center;
+  font-size: .66rem; background: var(--bt-bg-sunk); color: var(--bt-fg-muted);
+}
+.chip:hover { border-color: var(--bt-accent); }
+.chip.active { background: color-mix(in srgb, var(--bt-accent) 14%, var(--bt-bg-elev)); border-color: var(--bt-accent); color: var(--bt-accent); }
+.chip.active .n { background: var(--bt-accent); color: #fff; }
+.chip:focus-visible { outline: 2px solid var(--bt-accent); outline-offset: 2px; }
+
+/* Bandeau de synthèse (achats du mois) */
+.sum-strip {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem;
+  padding: .7rem 1.25rem; font-size: .82rem;
+  background: color-mix(in srgb, var(--bt-accent) 6%, transparent);
+  border-bottom: 1px solid var(--bt-line-soft);
+}
+.sum-strip:empty { display: none; }
+.sum-strip span { color: var(--bt-fg-muted); }
+.sum-strip strong { font-variant-numeric: tabular-nums; }
+.link-btn {
+  margin-left: auto; border: 0; background: none; padding: 0; cursor: pointer;
+  color: var(--bt-accent); font-weight: 700; font-size: .78rem;
+  display: inline-flex; align-items: center; gap: .35rem;
+}
+.link-btn:hover { text-decoration: underline; }
+
+/* Détail d'une commande : actions et correction de statut */
+.detail-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.fix-status { display: inline-flex; align-items: center; gap: .5rem; margin-left: auto; font-size: .74rem; font-weight: 700; color: var(--bt-fg-muted); }
+
+/* Modales : entête et boutons toujours visibles pendant la saisie. */
+.modal-content > .panel-head {
+  position: sticky; top: 0; z-index: 3;
+  background: color-mix(in srgb, var(--bt-bg-elev) 92%, transparent);
+  backdrop-filter: blur(10px);
+}
+.form-actions {
+  position: sticky; bottom: 0; z-index: 2;
+  display: flex; flex-wrap: wrap; gap: .6rem;
+  margin-top: .25rem; padding-top: .85rem !important; padding-bottom: .85rem;
+  background: var(--bt-bg-elev);
+  border-top: 1px solid var(--bt-line-soft);
+  box-shadow: 0 -14px 24px -18px rgba(0, 0, 0, .55);
+}
+.form-actions .btn-bt { min-height: 44px; }
+
 /* =========================== 11 · RESPONSIVE ========================== */
 @media (max-width: 991.98px) {
   .adm-shell { grid-template-columns: 1fr; }
@@ -613,14 +710,14 @@ table.adm-table.wide { min-width: 760px; }
   /* Chaque ligne de tableau devient une carte lisible au pouce :
      plus de défilement horizontal, chaque cellule porte son libellé. */
   .adm-table thead { display: none; }
-  .adm-table, .adm-table.wide { min-width: 0; }
+  table.adm-table, table.adm-table.wide { min-width: 0; }
   .adm-table, .adm-table tbody, .adm-table tr, .adm-table td { display: block; width: 100%; }
 
   .adm-table tr {
     position: relative;
     border: 1px solid var(--bt-line);
     border-radius: 16px;
-    background: var(--bt-card);
+    background: var(--bt-bg-elev);
     padding: .85rem 1rem;
     margin-bottom: .7rem;
   }
@@ -636,51 +733,95 @@ table.adm-table.wide { min-width: 760px; }
     content: attr(data-label);
     flex: 0 0 auto;
     font-size: .72rem; font-weight: 700; letter-spacing: .04em;
-    text-transform: uppercase; color: var(--bt-muted); text-align: left;
+    text-transform: uppercase; color: var(--bt-fg-muted); text-align: left;
   }
   .adm-table td:not([data-label]) { justify-content: flex-end; }
   .adm-table td.num { text-align: right; }
   .adm-table td .text-truncate { max-width: 100% !important; }
 
   /* Le bouton de détail se cale en haut à droite de la carte. */
-  .adm-table td.acts { position: absolute; top: .7rem; right: .8rem; width: auto; padding: 0; }
+  .adm-table td.acts { position: absolute; top: .65rem; right: .75rem; width: auto; padding: 0; display: block; }
+  .adm-table td.acts::before { content: none; }
+  .adm-table tr:has(> td.acts) > td:first-child,
+  .adm-table tr:has(> td.acts) > td.lead { padding-right: 3.2rem; }
   .adm-table td.ref { padding-right: 2.6rem; }
 
-  .adm-table .detail-row td { padding: .5rem 0 0; }
+  /* La cellule principale ouvre la carte, sans libellé, en titre. */
+  .adm-table tr { display: flex; flex-direction: column; }
+  .adm-table td.lead { order: -1; justify-content: flex-start; text-align: left; font-size: .92rem; font-weight: 800; padding-bottom: .5rem; margin-bottom: .2rem; border-bottom: 1px dashed var(--bt-line-soft); }
+  .adm-table td.lead::before { content: none; }
+  .adm-table td .sel-status { max-width: 62%; }
+
+  /* Carte ouverte + détail : un seul bloc visuel. */
+  .adm-table tr.is-open { margin-bottom: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-color: var(--bt-accent); }
+  .adm-table tr.detail-row { margin-top: -1px; border-top: 0; border-top-left-radius: 0; border-top-right-radius: 0; border-color: var(--bt-accent); background: var(--bt-bg-sunk); }
+  .detail-actions { flex-direction: column; align-items: stretch; }
+  .detail-actions .btn-bt { width: 100%; }
+  .fix-status { margin-left: 0; justify-content: space-between; }
+
+  .adm-table .detail-row td { padding: .5rem 0 0; display: block; text-align: left; }
   .adm-table .detail-row td::before { content: none; }
   .detail-grid { grid-template-columns: 1fr; }
 
-  .adm-table .empty-row td { justify-content: center; }
+  .adm-table .empty-row { border-style: dashed; }
+  .adm-table .empty-row td { justify-content: center; text-align: center; }
   .adm-table .empty-row td::before { content: none; }
 
-  .tbl-wrap { overflow: visible; }
+  .tbl-wrap { overflow: visible; padding: .75rem; }
 
-  /* Entêtes de panneau : les actions passent sous le titre. */
-  .panel-head { flex-wrap: wrap; row-gap: .6rem; }
-  .panel-head .acts, .panel-head .d-flex { width: 100%; }
-  .panel-head .btn-sm-bt, .panel-head .sel-status, .panel-head .field-bt { flex: 1 1 auto; }
+  /* Entêtes de panneau : les outils passent sous le titre, pleine largeur. */
+  .panel-head { flex-wrap: wrap; row-gap: .6rem; padding: .9rem 1rem; }
+  .panel-head > .eyebrow.ms-auto { margin-left: 0 !important; width: 100%; }
+  .tools { width: 100%; margin-left: 0; }
+  .tools .search-bt { flex: 1 1 100%; max-width: none; }
+  .tools .btn-sm-bt, .tools .sel-status { flex: 1 1 auto; min-height: 40px; }
+  .tools .icon-btn { flex: 0 0 40px; }
+  .tools .sel-month { flex: 1 1 150px; min-width: 0; }
 
-  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* Cellule à plusieurs lignes (client + téléphone) : libellé à gauche,
+     lignes empilées à droite. */
+  .adm-table td:has(> div ~ div) { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .9rem; }
+  .adm-table td:has(> div ~ div)::before { grid-row: span 2; align-self: center; }
+  .adm-table td:has(> div ~ div) > div { grid-column: 2; }
+  .chips { padding-inline: 1rem; }
+  .sum-strip { padding-inline: 1rem; }
+  .link-btn { margin-left: 0; }
+
+  /* Graphiques : on fait défiler plutôt que d'écraser 12 barres. */
+  .bars { overflow-x: auto; padding-bottom: .25rem; scrollbar-width: thin; }
+  .bar-col { flex: 1 0 28px; }
+
+  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem; }
+  .kpi .val { font-size: clamp(1.15rem, 5.2vw, 1.6rem); overflow-wrap: anywhere; }
+  .kpi .ico { width: 38px; height: 38px; margin-bottom: .6rem; }
+  .kpi:hover { transform: none; }
 }
 
 @media (max-width: 575.98px) {
   .adm-top h1 { font-size: 1.1rem; }
+  .adm-top { gap: .5rem; }
   .adm-top .sub { display: none; }
   #liveDot { font-size: .66rem; padding: .22rem .5rem; }
   #liveDot span { display: none; }
   .kpi { padding: 1rem; }
-  .kpi .val { font-size: 1.45rem; }
+  .kpi .val { font-size: clamp(1.05rem, 5.4vw, 1.45rem); }
   .panel-body { padding: 1rem; }
   .bars { height: 190px; }
   .bar-val { display: none; }
   .modal-content { border-radius: 18px; }
   .prod-art { width: 46px; height: 46px; flex: 0 0 46px; }
+
+  /* Modales plein écran : boutons empilés, au-dessus de la barre système. */
+  .modal-fullscreen-sm-down .modal-content { max-height: none; border-radius: 0; border: 0; }
+  .form-actions { flex-direction: column-reverse; padding-bottom: max(.85rem, env(safe-area-inset-bottom)); }
+  .form-actions .btn-bt { width: 100%; }
+  .kpi .lbl { font-size: .64rem; letter-spacing: .04em; }
 }
 
 /* Confort tactile : aucune cible sous 44 px sur écran sans survol. */
 @media (hover: none) {
-  .icon-btn, .adm-nav button, .btn-bt, .sel-status, .field-bt { min-height: 44px; }
-  .adm-table td.acts .icon-btn { width: 38px !important; height: 38px !important; flex: 0 0 38px !important; }
+  .icon-btn, .adm-nav button, .btn-bt, .sel-status, .field-bt, .chip { min-height: 44px; }
+  .icon-btn.sm, .adm-table td.acts .icon-btn { width: 44px; height: 44px; flex: 0 0 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

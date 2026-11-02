@@ -21,12 +21,9 @@ const appConfig = {
   brand: "Be_teech",
   tagline: "Tech, refined.",
   supportEmail: "beteech@gmail.com",
-  /**
-   * Pré-remplit le champ e-mail de l'écran de connexion admin.
-   * Le mot de passe n'est JAMAIS stocké dans ce dépôt : le compte vit
-   * dans Firebase Authentication et est vérifié côté serveur.
-   */
-  adminEmail: "beteech@gmail.com",
+  /* Aucun identifiant admin ici : le champ de connexion reste vide et
+     c'est le navigateur qui propose les identifiants mémorisés. Le compte
+     vit dans Firebase Authentication et est vérifié côté serveur. */
   locale: "fr-FR",
   currency: "TND",
   currencySymbol: "DT",
@@ -49,7 +46,10 @@ const COL = {
   /* Lecture publique : les univers du catalogue, pilotés par l'atelier. */
   categories: "categories",
   /* Lecture publique : la boutique y lit la disponibilité des socles. */
-  stock: "stock"
+  stock: "stock",
+  /* Clôtures mensuelles (privé) : un document « AAAA-MM » par mois
+     terminé, avec ses totaux. Rien n'y est jamais supprimé.           */
+  archives: "archives"
 };
 
 /* Matières premières de l'atelier : unité d'achat et consommation type.
@@ -76,6 +76,10 @@ const SUPPLY_KINDS = [
 /* Une commande consomme le stock dès qu'elle part en production. */
 const CONSUMING_STATUS = ["atelier", "expediee", "livree"];
 
+/* Une commande soldée (livrée ou annulée) quitte la liste de suivi et
+   rejoint l'archive du mois où elle a été soldée.                      */
+const FINISHED_STATUS = ["livree", "annulee"];
+
 /* Cycle de vie d'une commande. */
 const ORDER_STATUS = [
   { key: "nouveau",   label: "Nouvelle",      icon: "bi-stars",          tone: "info" },
@@ -96,6 +100,6 @@ const QUOTE_STATUS = [
 ];
 
 window.BT_CONFIG = {
-  firebaseConfig, appConfig, COL, SUPPLY_KINDS, CONSUMING_STATUS, ORDER_STATUS, QUOTE_STATUS
+  firebaseConfig, appConfig, COL, SUPPLY_KINDS, CONSUMING_STATUS, FINISHED_STATUS, ORDER_STATUS, QUOTE_STATUS
 };
 })();

@@ -85,6 +85,12 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
+    /* --------------------------------------- CLÔTURES MENSUELLES */
+    /* Totaux de chaque mois terminé : internes à l'atelier.          */
+    match /archives/{month} {
+      allow read, write: if isAdmin();
+    }
+
     /* -------------------------------------- DISPONIBILITÉ DES SOCLES */
     /* Résumé publié par le dashboard : uniquement ce que le client doit
        savoir pour commander. Les coûts restent dans /supplies.        */

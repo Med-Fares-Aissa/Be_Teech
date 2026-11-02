@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="assets/vendor/bootstrap/bootstrap.min.css">
 <link rel="stylesheet" href="assets/vendor/bootstrap-icons/bootstrap-icons.min.css">
 <link rel="stylesheet" href="assets/css/fonts.css">
-<link rel="stylesheet" href="assets/css/admin.css?v=21">
+<link rel="stylesheet" href="assets/css/admin.css?v=23">
 </head>
 <body>
 
@@ -98,6 +98,7 @@
       <button type="button" data-view="categories"><i class="bi bi-collection"></i> Univers <span class="count" id="navCats">0</span></button>
       <button type="button" data-view="stock"><i class="bi bi-boxes"></i> Stock &amp; achats <span class="count" id="navStock">0</span></button>
       <button type="button" data-view="revenue"><i class="bi bi-graph-up-arrow"></i> Revenus</button>
+      <button type="button" data-view="archives"><i class="bi bi-archive"></i> Archives</button>
     </nav>
 
     <div class="adm-side-foot">
@@ -141,7 +142,7 @@
           </div>
           <div class="col-12 col-xl-4">
             <div class="panel h-100">
-              <div class="panel-head"><h2>Meilleures ventes</h2></div>
+              <div class="panel-head"><h2>Meilleures ventes du mois</h2></div>
               <div class="panel-body" id="topProducts"></div>
             </div>
           </div>
@@ -151,7 +152,7 @@
           <div class="col-12 col-xl-7">
             <div class="panel">
               <div class="panel-head">
-                <h2>Dernières commandes</h2>
+                <h2>Commandes en cours</h2>
                 <button class="btn-bt btn-ghost btn-sm-bt ms-auto" type="button" data-goto="orders">Tout voir <i class="bi bi-arrow-right"></i></button>
               </div>
               <div class="tbl-wrap"><table class="adm-table"><tbody id="recentOrders"></tbody></table></div>
@@ -173,15 +174,21 @@
       <section class="view" id="view-orders" hidden>
         <div class="panel">
           <div class="panel-head">
-            <h2>Suivi des commandes</h2>
-            <div class="search-bt ms-auto" style="max-width:280px">
-              <i class="bi bi-search"></i>
-              <input type="search" id="orderSearch" placeholder="Référence, nom, téléphone…" aria-label="Rechercher une commande">
+            <div class="head-title">
+              <h2>Commandes en cours</h2>
+              <span class="sub" id="ordersHint">Les commandes livrées ou annulées rejoignent l'archive de leur mois.</span>
             </div>
-            <select class="sel-status" id="orderFilter" aria-label="Filtrer par statut"></select>
-            <button class="btn-bt btn-ghost btn-sm-bt" type="button" id="exportOrders"><i class="bi bi-download"></i> CSV</button>
-            <button class="btn-bt btn-sm-bt" type="button" id="newOrder"><i class="bi bi-plus-lg"></i> Nouvelle commande</button>
+            <div class="tools">
+              <div class="search-bt">
+                <i class="bi bi-search"></i>
+                <input type="search" id="orderSearch" placeholder="Référence, nom, téléphone…" aria-label="Rechercher une commande">
+              </div>
+              <button class="btn-bt btn-ghost btn-sm-bt" type="button" id="exportOrders"><i class="bi bi-download"></i> CSV</button>
+              <button class="btn-bt btn-ghost btn-sm-bt" type="button" data-goto="archives"><i class="bi bi-archive"></i> Archives</button>
+              <button class="btn-bt btn-sm-bt" type="button" id="newOrder"><i class="bi bi-plus-lg"></i> Nouvelle commande</button>
+            </div>
           </div>
+          <div class="chips" id="orderChips" role="group" aria-label="Filtrer par statut"></div>
           <div class="tbl-wrap">
             <table class="adm-table">
               <thead>
@@ -201,11 +208,13 @@
         <div class="panel">
           <div class="panel-head">
             <h2>Demandes sur-mesure</h2>
-            <div class="search-bt ms-auto" style="max-width:280px">
-              <i class="bi bi-search"></i>
-              <input type="search" id="quoteSearch" placeholder="Nom, e-mail, besoin…" aria-label="Rechercher un devis">
+            <div class="tools">
+              <div class="search-bt">
+                <i class="bi bi-search"></i>
+                <input type="search" id="quoteSearch" placeholder="Nom, e-mail, besoin…" aria-label="Rechercher un devis">
+              </div>
+              <select class="sel-status" id="quoteFilter" aria-label="Filtrer par statut"></select>
             </div>
-            <select class="sel-status" id="quoteFilter" aria-label="Filtrer par statut"></select>
           </div>
           <div class="tbl-wrap">
             <table class="adm-table">
@@ -223,11 +232,13 @@
         <div class="panel">
           <div class="panel-head">
             <h2>Catalogue</h2>
-            <div class="search-bt ms-auto" style="max-width:260px">
-              <i class="bi bi-search"></i>
-              <input type="search" id="productSearch" placeholder="Nom ou référence…" aria-label="Rechercher un produit">
+            <div class="tools">
+              <div class="search-bt">
+                <i class="bi bi-search"></i>
+                <input type="search" id="productSearch" placeholder="Nom ou référence…" aria-label="Rechercher un produit">
+              </div>
+              <button class="btn-bt btn-sm-bt" type="button" id="newProduct"><i class="bi bi-plus-lg"></i> Nouveau produit</button>
             </div>
-            <button class="btn-bt btn-sm-bt" type="button" id="newProduct"><i class="bi bi-plus-lg"></i> Nouveau produit</button>
           </div>
           <div class="tbl-wrap">
             <table class="adm-table">
@@ -248,7 +259,9 @@
         <div class="panel">
           <div class="panel-head">
             <h2>Univers du catalogue</h2>
-            <button class="btn-bt btn-sm-bt ms-auto" type="button" id="newCat"><i class="bi bi-plus-lg"></i> Nouvel univers</button>
+            <div class="tools">
+              <button class="btn-bt btn-sm-bt" type="button" id="newCat"><i class="bi bi-plus-lg"></i> Nouvel univers</button>
+            </div>
           </div>
           <p class="muted px-3 pb-2 mb-0 small">
             Chaque univers est soit une <strong>lampe LED</strong> (plaque gravée + choix du socle), soit un
@@ -294,16 +307,21 @@
 
         <div class="panel">
           <div class="panel-head">
-            <h2>Achats de matières premières</h2>
-            <div class="d-flex gap-2 flex-wrap ms-auto">
+            <div class="head-title">
+              <h2>Achats de matières premières</h2>
+              <span class="sub">Le magasin compte tous les achats ; la liste affiche le mois choisi.</span>
+            </div>
+            <div class="tools">
               <div class="search-bt">
                 <i class="bi bi-search"></i>
                 <input type="search" id="supplySearch" placeholder="Désignation ou fournisseur…" aria-label="Rechercher un achat">
               </div>
+              <select class="sel-status" id="supplyMonth" aria-label="Période"></select>
               <select class="sel-status" id="supplyFilter" aria-label="Filtrer par matière"></select>
               <button class="btn-bt btn-sm-bt" type="button" id="newSupply"><i class="bi bi-plus-lg"></i> Nouvel achat</button>
             </div>
           </div>
+          <div class="sum-strip" id="supplySum"></div>
           <div class="tbl-wrap">
             <table class="adm-table wide">
               <thead>
@@ -323,32 +341,95 @@
         <div class="kpi-grid mb-4" id="revKpis"></div>
         <div class="panel mb-4">
           <div class="panel-head">
-            <h2>Chiffre d'affaires par mois</h2>
-            <select class="sel-status ms-auto" id="revRange" aria-label="Période">
-              <option value="6">6 derniers mois</option>
-              <option value="12" selected>12 derniers mois</option>
-              <option value="24">24 derniers mois</option>
-            </select>
+            <h2>Résultat net par mois</h2>
+            <div class="tools">
+              <select class="sel-status" id="revRange" aria-label="Période">
+                <option value="6">6 derniers mois</option>
+                <option value="12" selected>12 derniers mois</option>
+                <option value="24">24 derniers mois</option>
+              </select>
+            </div>
           </div>
           <div class="panel-body"><div id="chartRevenue"></div></div>
         </div>
         <div class="row g-4">
-          <div class="col-12 col-lg-6">
+          <div class="col-12 col-xxl-7">
             <div class="panel h-100">
-              <div class="panel-head"><h2>Détail mensuel</h2></div>
+              <div class="panel-head"><h2>Détail mensuel</h2><span class="eyebrow ms-auto">Cliquez un mois pour ouvrir son archive</span></div>
               <div class="tbl-wrap">
                 <table class="adm-table wide">
-                  <thead><tr><th>Mois</th><th class="num">Livrées</th><th class="num">Articles</th><th class="num">Annulations</th><th class="num">Achats</th><th class="num">Net du mois</th><th class="num">Cumul</th></tr></thead>
+                  <thead><tr><th>Mois</th><th class="num">Livrées</th><th class="num">Encaissé</th><th class="num">Annulations</th><th class="num">Achats</th><th class="num">Net du mois</th><th class="num">Cumul</th><th></th></tr></thead>
                   <tbody id="revBody"></tbody>
                 </table>
               </div>
             </div>
           </div>
-          <div class="col-12 col-lg-6">
+          <div class="col-12 col-xxl-5">
             <div class="panel h-100">
-              <div class="panel-head"><h2>Répartition par univers</h2></div>
+              <div class="panel-head"><h2>Répartition par univers</h2><span class="eyebrow ms-auto" id="catSplitHint"></span></div>
               <div class="panel-body" id="catSplit"></div>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================== ARCHIVES ===================== -->
+      <section class="view" id="view-archives" hidden>
+        <div class="panel mb-4">
+          <div class="panel-head">
+            <div class="head-title">
+              <h2 id="archTitle">Archive du mois</h2>
+              <span class="sub" id="archState">—</span>
+            </div>
+            <div class="tools">
+              <button class="icon-btn" type="button" id="archPrev" aria-label="Mois précédent"><i class="bi bi-chevron-left"></i></button>
+              <select class="sel-status sel-month" id="archMonth" aria-label="Mois archivé"></select>
+              <button class="icon-btn" type="button" id="archNext" aria-label="Mois suivant"><i class="bi bi-chevron-right"></i></button>
+              <button class="btn-bt btn-ghost btn-sm-bt" type="button" id="archExport"><i class="bi bi-download"></i> Exporter</button>
+            </div>
+          </div>
+          <div class="panel-body"><div class="kpi-grid" id="archKpis"></div></div>
+        </div>
+
+        <div class="panel mb-4">
+          <div class="panel-head">
+            <h2>Commandes soldées</h2>
+            <div class="tools">
+              <div class="search-bt">
+                <i class="bi bi-search"></i>
+                <input type="search" id="archSearch" placeholder="Référence, nom, téléphone…" aria-label="Rechercher dans l'archive">
+              </div>
+            </div>
+          </div>
+          <div class="chips" id="archChips" role="group" aria-label="Filtrer l'archive"></div>
+          <div class="tbl-wrap">
+            <table class="adm-table">
+              <thead>
+                <tr>
+                  <th>Référence</th><th>Soldée le</th><th>Client</th><th>Articles</th>
+                  <th class="num">Encaissé</th><th>Statut</th><th></th>
+                </tr>
+              </thead>
+              <tbody id="archOrdersBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Achats de la période</h2>
+            <span class="eyebrow ms-auto" id="archBuysTotal">—</span>
+          </div>
+          <div class="tbl-wrap">
+            <table class="adm-table wide">
+              <thead>
+                <tr>
+                  <th>Date</th><th>Désignation</th><th>Matière</th><th>Fournisseur</th>
+                  <th class="num">Quantité</th><th class="num">Prix unitaire</th><th class="num">Total</th><th></th>
+                </tr>
+              </thead>
+              <tbody id="archSuppliesBody"></tbody>
+            </table>
           </div>
         </div>
       </section>
@@ -359,7 +440,7 @@
 
 <!-- =================== MODALE COMMANDE =================== -->
 <div class="modal fade" id="orderModal" tabindex="-1" aria-labelledby="orderModalTitle" aria-hidden="true">
-  <div class="modal-dialog modal-lg modal-dialog-centered">
+  <div class="modal-dialog modal-lg modal-dialog-centered modal-fullscreen-sm-down">
     <div class="modal-content">
       <div class="panel-head">
         <div>
@@ -400,7 +481,7 @@
               </div>
               <div class="col-5 col-sm-5">
                 <input class="field-bt" type="number" id="oPrice" min="0" step="0.5" inputmode="decimal"
-                       placeholder="Prix unitaire (DT)" aria-label="Prix unitaire">
+                       placeholder="Prix (DT)" aria-label="Prix unitaire (DT)">
               </div>
               <div class="col-4 col-sm-4">
                 <input class="field-bt" type="number" id="oQty" min="1" max="99" value="1" inputmode="numeric"
@@ -440,9 +521,10 @@
           <div class="col-12 col-sm-6">
             <label class="lbl-bt" for="oDate">Date de la commande</label>
             <input class="field-bt" type="date" id="oDate">
+            <small class="muted" id="oDateHint">Pour une vente déjà livrée, cette date fixe aussi son mois comptable.</small>
           </div>
 
-          <div class="col-12 d-flex flex-column flex-sm-row gap-2 pt-2">
+          <div class="col-12 form-actions">
             <button class="btn-bt flex-grow-1" type="submit" id="orderSave"><i class="bi bi-check2"></i> Enregistrer la commande</button>
             <button class="btn-bt btn-ghost" type="button" data-bs-dismiss="modal">Annuler</button>
           </div>
@@ -454,7 +536,7 @@
 
 <!-- =================== MODALE ACHAT ====================== -->
 <div class="modal fade" id="supplyModal" tabindex="-1" aria-labelledby="supplyTitle" aria-hidden="true">
-  <div class="modal-dialog modal-lg modal-dialog-centered">
+  <div class="modal-dialog modal-lg modal-dialog-centered modal-fullscreen-sm-down">
     <div class="modal-content">
       <div class="panel-head">
         <div>
@@ -532,7 +614,7 @@
             <input class="field-bt" type="text" id="sNote" placeholder="Lot de 50, livré le 12/03">
           </div>
 
-          <div class="col-12 d-flex flex-column flex-sm-row gap-2 pt-2">
+          <div class="col-12 form-actions">
             <button class="btn-bt flex-grow-1" type="submit" id="supplySave"><i class="bi bi-check2"></i> Enregistrer l'achat</button>
             <button class="btn-bt btn-ghost" type="button" data-bs-dismiss="modal">Annuler</button>
             <button class="btn-bt btn-danger-soft d-none" type="button" id="supplyDelete"><i class="bi bi-trash3"></i> Supprimer</button>
@@ -545,7 +627,7 @@
 
 <!-- =================== MODALE UNIVERS ==================== -->
 <div class="modal fade" id="catModal" tabindex="-1" aria-labelledby="catTitle" aria-hidden="true">
-  <div class="modal-dialog modal-lg modal-dialog-centered">
+  <div class="modal-dialog modal-lg modal-dialog-centered modal-fullscreen-sm-down">
     <div class="modal-content">
       <div class="panel-head">
         <div>
@@ -625,7 +707,7 @@
             <div class="cat-preview-note" id="cPreviewNote"></div>
           </div>
 
-          <div class="col-12 d-flex flex-column flex-sm-row gap-2">
+          <div class="col-12 form-actions">
             <button class="btn-bt flex-grow-1" type="submit" id="catSave"><i class="bi bi-check2"></i> Enregistrer</button>
             <button class="btn-bt btn-ghost" type="button" data-bs-dismiss="modal">Annuler</button>
             <button class="btn-bt btn-danger-soft d-none" type="button" id="catDelete"><i class="bi bi-trash3"></i> Supprimer</button>
@@ -638,7 +720,7 @@
 
 <!-- =================== MODALE PRODUIT ==================== -->
 <div class="modal fade" id="prodModal" tabindex="-1" aria-labelledby="prodTitle" aria-hidden="true">
-  <div class="modal-dialog modal-lg modal-dialog-centered">
+  <div class="modal-dialog modal-lg modal-dialog-centered modal-fullscreen-sm-down">
     <div class="modal-content">
       <div class="panel-head">
         <div>
@@ -747,7 +829,7 @@
             </label>
           </div>
 
-          <div class="col-12 d-flex flex-column flex-sm-row gap-2 pt-2">
+          <div class="col-12 form-actions">
             <button class="btn-bt flex-grow-1" type="submit" id="prodSave"><i class="bi bi-check2"></i> Enregistrer</button>
             <button class="btn-bt btn-ghost" type="button" data-bs-dismiss="modal">Annuler</button>
             <button class="btn-bt btn-danger-soft d-none" type="button" id="prodDelete"><i class="bi bi-trash3"></i> Supprimer</button>
@@ -762,8 +844,8 @@
 
 <script src="assets/vendor/bootstrap/bootstrap.bundle.min.js"></script>
 <script src="assets/js/data.js?v=21"></script>
-<script src="assets/js/firebase-config.js?v=19"></script>
-<script src="assets/js/firebase-api.js?v=19"></script>
-<script src="assets/js/admin.js?v=21"></script>
+<script src="assets/js/firebase-config.js?v=21"></script>
+<script src="assets/js/firebase-api.js?v=21"></script>
+<script src="assets/js/admin.js?v=24"></script>
 </body>
 </html>

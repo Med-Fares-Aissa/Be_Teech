@@ -158,14 +158,27 @@ async function watchProducts(onData, onError) {
 /* --------------------------------------------------- mises à jour - */
 /* `statusAt` horodate le changement : c'est la date à laquelle la
    commande a réellement puisé dans le stock de l'atelier.            */
-async function setStatus(col, id, status) {
+async function setStatus(col, id, status, extra = {}) {
   const { db, fs } = await boot();
   const now = new Date().toISOString();
   await fs.updateDoc(fs.doc(db, col, id), {
     status,
     statusAt: now,
+    ...extra,
     updatedAt: now
   });
+}
+
+/** Corrige plusieurs documents d'une collection en lots de 400. */
+async function patchMany(col, rows) {
+  if (!rows.length) return 0;
+  const { db, fs } = await boot();
+  for (let i = 0; i < rows.length; i += 400) {
+    const batch = fs.writeBatch(db);
+    rows.slice(i, i + 400).forEach((r) => batch.update(fs.doc(db, col, r.id), r.data));
+    await batch.commit();
+  }
+  return rows.length;
 }
 
 async function removeDoc(col, id) {
@@ -267,6 +280,45 @@ async function publishStock(rows) {
   return rows.length;
 }
 
+/* ------------------------------------------- archives mensuelles -- */
+/* Une clôture par mois terminé (« 2026-10 ») : totaux encaissés, achats,
+   annulations. Les commandes et achats eux-mêmes ne sont jamais effacés ;
+   la clôture garde les chiffres même quand ils sortent du flux temps réel.
+   Écriture complète (sans fusion) : une catégorie disparue après
+   correction ne doit pas survivre dans la répartition.              */
+async function saveArchive(month, data) {
+  const { db, fs } = await boot();
+  await fs.setDoc(fs.doc(db, COL.archives, String(month)), {
+    ...data,
+    month: String(month),
+    updatedAt: new Date().toISOString()
+  });
+}
+
+async function watchArchives(onData, onError) {
+  const { db, fs } = await boot();
+  return fs.onSnapshot(
+    fs.collection(db, COL.archives),
+    (snap) => onData(snap.docs.map((d) => ({ month: d.id, ...d.data() }))),
+    (err) => onError?.(err)
+  );
+}
+
+/* Lecture à la demande d'un mois ancien, hors du flux temps réel.
+   Requêtes sur un seul champ : aucun index composite à déployer.   */
+async function fetchOrdersOfMonth(month) {
+  const { db, fs } = await boot();
+  const snap = await fs.getDocs(fs.query(fs.collection(db, COL.orders), fs.where("closedMonth", "==", String(month))));
+  return snap.docs.map((d) => ({ _id: d.id, ...d.data() }));
+}
+
+async function fetchSuppliesBetween(fromIso, toIso) {
+  const { db, fs } = await boot();
+  const snap = await fs.getDocs(fs.query(fs.collection(db, COL.supplies),
+    fs.where("createdAt", ">=", fromIso), fs.where("createdAt", "<", toIso)));
+  return snap.docs.map((d) => ({ _id: d.id, ...d.data() }));
+}
+
 async function watchStock(onData, onError) {
   const { db, fs } = await boot();
   return fs.onSnapshot(
@@ -279,7 +331,8 @@ async function watchStock(onData, onError) {
 window.BT_API = {
   boot, bootAuth, signIn, signOutAdmin, watchAuth, authMessage,
   addOrder, addQuote, addSupply, patchDoc, watchCol, watchProducts,
-  setStatus, removeDoc, saveProduct, saveProducts, saveCategory, watchCategories,
-  saveProductImage, getProductImages, removeProductImages, publishStock, watchStock, COL
+  setStatus, patchMany, removeDoc, saveProduct, saveProducts, saveCategory, watchCategories,
+  saveProductImage, getProductImages, removeProductImages, publishStock, watchStock,
+  saveArchive, watchArchives, fetchOrdersOfMonth, fetchSuppliesBetween, COL
 };
 })();

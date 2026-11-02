@@ -5,19 +5,20 @@
    catalogue de référence et le rendu SVG des lampes.
 
    01 utilitaires   04 vue d'ensemble   07 produits      09 revenus
-   02 état + boot   05 commandes        07b univers      10 authentification
-   03 navigation    06 devis            08 stock
+   02 état + boot   05 commandes        07b univers      09b archives
+   03 navigation    06 devis            08 stock         10 authentification
    ===================================================================== */
 
 (() => {
 "use strict";
 
-const { appConfig, COL, ORDER_STATUS, QUOTE_STATUS, SUPPLY_KINDS, CONSUMING_STATUS } = window.BT_CONFIG;
+const { appConfig, COL, ORDER_STATUS, QUOTE_STATUS, SUPPLY_KINDS, CONSUMING_STATUS, FINISHED_STATUS } = window.BT_CONFIG;
 const {
   signIn, signOutAdmin, watchAuth, authMessage,
-  watchCol, watchProducts, watchCategories, addOrder, addSupply, patchDoc,
+  watchCol, watchProducts, watchCategories, addOrder, addSupply, patchDoc, patchMany,
   setStatus, removeDoc, saveProduct, saveProducts, saveCategory,
-  saveProductImage, getProductImages, removeProductImages, publishStock
+  saveProductImage, getProductImages, removeProductImages, publishStock,
+  saveArchive, watchArchives, fetchOrdersOfMonth, fetchSuppliesBetween
 } = window.BT_API;
 
 /* ========================== 01 · UTILITAIRES ========================= */
@@ -42,6 +43,25 @@ const monthKey = (iso) => {
   const d = new Date(iso);
   return isNaN(d) ? "" : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 };
+const currentMonth = () => monthKey(new Date());
+/* Jour local « AAAA-MM-JJ » (toISOString donnerait le jour UTC). */
+const isoDay = (v) => {
+  const d = new Date(v);
+  return isNaN(d) ? "" : `${monthKey(d)}-${String(d.getDate()).padStart(2, "0")}`;
+};
+/* « 2026-10 » → bornes locales du mois, pour les requêtes et les libellés. */
+const monthStart = (key) => {
+  const [y, m] = String(key).split("-").map(Number);
+  return new Date(y, m - 1, 1);
+};
+const shiftMonth = (key, n) => {
+  const d = monthStart(key);
+  return monthKey(new Date(d.getFullYear(), d.getMonth() + n, 1));
+};
+const monthLabel = (key) =>
+  monthStart(key).toLocaleDateString("fr-FR", { month: "long", year: "numeric" });
+const monthShort = (key) =>
+  monthStart(key).toLocaleDateString("fr-FR", { month: "short" }).replace(".", "");
 
 const statusDef = (list, key) => list.find((s) => s.key === key) || list[0];
 
@@ -57,6 +77,20 @@ const statusSelect = (list, key, attrs) =>
 
 const emptyRow = (cols, icon, msg) =>
   `<tr class="empty-row"><td colspan="${cols}"><div class="empty"><i class="bi ${icon}"></i>${esc(msg)}</div></td></tr>`;
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n > 1 ? many : one}`;
+
+/* Export CSV compatible Excel (BOM + point-virgule). */
+function downloadCsv(name, head, rows) {
+  const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const csv = "\uFEFF" + [head, ...rows].map((r) => r.map(cell).join(";")).join("\r\n");
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+}
 
 function toast(msg, icon = "bi-check2-circle") {
   const box = $("#toasts");
@@ -90,12 +124,28 @@ $$("#themeBtn, #gateTheme").forEach((b) => b.addEventListener("click", () => {
 }));
 
 /* =========================== 02 · ÉTAT + BOOT ======================== */
+/* Taille de la fenêtre temps réel. Au-delà, les mois anciens restent
+   lisibles grâce à leur clôture (collection « archives ») et à un
+   chargement à la demande.                                          */
+const WINDOW = 500;
+
 const state = {
   orders: [], quotes: [], products: [], supplies: [], categories: [],
+  archives: {},                       // "AAAA-MM" → clôture enregistrée
+  ready: { orders: false, supplies: false, archives: false },
+  /* Mois le plus ancien chargé PARTIELLEMENT par la fenêtre temps réel
+     ("" = historique complet).                                      */
+  edge: { orders: "", supplies: "" },
+  archiveBlocked: false,
   view: "overview",
-  openOrder: null, openQuote: null,
+  openOrder: null, openQuote: null, openArch: null,
+  orderFilter: "", archFilter: "",
+  supplyMonth: currentMonth(), archMonth: currentMonth(),
   live: false
 };
+
+/* Détail des mois hors fenêtre, chargés à la demande. */
+let monthCache = {};
 
 const itemsOf = (o) => (Array.isArray(o.items) ? o.items : []);
 const qtyOf = (o) => itemsOf(o).reduce((a, i) => a + num(i.qty), 0);
@@ -116,11 +166,43 @@ function socleSplit(o) {
   return split;
 }
 
+/* ---------------------------------------------- cycle de vie ----- */
+/* Une commande est « en cours » jusqu'à sa livraison ou son annulation ;
+   elle est alors SOLDÉE : elle quitte la liste des commandes et rejoint
+   l'archive du mois où elle a été soldée (paiement à la livraison).  */
+const isFinished = (o) => FINISHED_STATUS.includes(o.status);
+const isActive = (o) => !isFinished(o);
+
+const closedAtOf = (o) => (isFinished(o) ? String(o.closedAt || o.statusAt || o.createdAt || "") : "");
+const closedMonthOf = (o) => (isFinished(o) ? (o.closedMonth || monthKey(closedAtOf(o))) : "");
+
+/* Horodatages posés à chaque changement de statut :
+   · producedAt : entrée en production = sortie des matières du magasin
+     (conservée tant que la commande reste consommatrice) ;
+   · closedAt / closedMonth : livraison ou annulation = mois comptable. */
+function lifecycle(prev, status, at) {
+  const wasConsuming = !!prev && CONSUMING_STATUS.includes(prev.status);
+  const consuming = CONSUMING_STATUS.includes(status);
+  const finished = FINISHED_STATUS.includes(status);
+  return {
+    status,
+    statusAt: at,
+    producedAt: consuming
+      ? (wasConsuming ? (prev.producedAt || prev.statusAt || prev.createdAt || at) : at)
+      : null,
+    closedAt: finished ? at : null,
+    closedMonth: finished ? monthKey(at) : null
+  };
+}
+
 /* ---------------------------------------------- comptabilité ------ */
 /* Règles de l'atelier :
    · une commande LIVRÉE entre en revenu pour son montant hors
      livraison (la livraison est reversée au transporteur) ;
-   · une commande ANNULÉE coûte 5 DT de frais et se déduit du revenu.  */
+   · une commande ANNULÉE coûte 5 DT de frais et se déduit du revenu ;
+   · un achat de matières est une dépense sèche du mois où il est fait.
+   Chaque mois a donc son propre compte ; le mois écoulé est clôturé
+   (copie figée dans « archives ») et n'est jamais effacé.            */
 const CANCEL_COST = 5;
 
 const isDelivered = (o) => o.status === "livree";
@@ -133,14 +215,144 @@ function earned(o) {
   return fallback > 0 ? fallback : num(o.total);
 }
 
-const deliveredOrders = () => state.orders.filter(isDelivered);
-const cancelledOrders = () => state.orders.filter(isCancelled);
+const round2 = (n) => Math.round(num(n) * 100) / 100;
+const grossRevenue = (rows) => rows.reduce((a, o) => a + earned(o), 0);
+const cancelCost = (rows) => rows.length * CANCEL_COST;
+const supplyCost = (rows) => rows.reduce((a, s) => a + num(s.total), 0);
 
-const grossRevenue = (rows = deliveredOrders()) => rows.reduce((a, o) => a + earned(o), 0);
-const cancelCost = (rows = cancelledOrders()) => rows.length * CANCEL_COST;
+/* Compte d'un ensemble de commandes soldées et d'achats. */
+function ledgerOf(orders, buys) {
+  const done = orders.filter(isDelivered);
+  const lost = orders.filter(isCancelled);
+  const gross = round2(grossRevenue(done));
+  const cost = cancelCost(lost);
+  const supplies = round2(supplyCost(buys));
+  const byCat = {}, tally = {};
+  done.forEach((o) => itemsOf(o).forEach((i) => {
+    const line = num(i.line) || num(i.price) * num(i.qty);
+    const cat = i.cat || "Autre";
+    byCat[cat] = round2((byCat[cat] || 0) + line);
+    const k = i.id || i.name || "?";
+    tally[k] = tally[k] || { id: i.id || "", name: i.name || k, qty: 0, revenue: 0 };
+    tally[k].qty += num(i.qty);
+    tally[k].revenue = round2(tally[k].revenue + line);
+  }));
+  return {
+    gross, cost, supplies, net: round2(gross - cost - supplies),
+    delivered: done.length, cancelled: lost.length,
+    items: done.reduce((a, o) => a + qtyOf(o), 0), buys: buys.length,
+    byCat, top: Object.values(tally).sort((a, b) => b.revenue - a.revenue).slice(0, 8)
+  };
+}
+const EMPTY_LEDGER = ledgerOf([], []);
 
-/* Achats de matières premières : dépense sèche déduite du revenu. */
-const supplyCost = (rows = state.supplies) => rows.reduce((a, s) => a + num(s.total), 0);
+/* Un mois est entièrement présent dans la fenêtre temps réel ? */
+const covered = (key) =>
+  (!state.edge.orders || key > state.edge.orders) && (!state.edge.supplies || key > state.edge.supplies);
+
+const findOrder = (id) =>
+  state.orders.find((o) => o._id === id) ||
+  Object.values(monthCache).flatMap((c) => c.orders).find((o) => o._id === id);
+const findSupply = (id) =>
+  state.supplies.find((s) => s._id === id) ||
+  Object.values(monthCache).flatMap((c) => c.supplies).find((s) => s._id === id);
+
+/* Lignes d'un mois : flux temps réel + détail chargé à la demande. */
+function monthRows(key) {
+  const orders = state.orders.filter((o) => closedMonthOf(o) === key);
+  const buys = state.supplies.filter((s) => monthKey(s.createdAt) === key);
+  const extra = monthCache[key];
+  if (extra?.status === "ok") {
+    const seenO = new Set(orders.map((o) => o._id));
+    const seenS = new Set(buys.map((s) => s._id));
+    extra.orders.forEach((o) => { if (!seenO.has(o._id) && closedMonthOf(o) === key) orders.push(o); });
+    extra.supplies.forEach((s) => { if (!seenS.has(s._id) && monthKey(s.createdAt) === key) buys.push(s); });
+  }
+  return { orders, buys };
+}
+
+/* Chiffres d'un mois : calculés en direct quand tout est chargé, sinon
+   repris de la clôture enregistrée (qui, elle, ne disparaît jamais). */
+function monthFigures(key) {
+  const snap = state.archives[key];
+  const full = covered(key) || monthCache[key]?.status === "ok";
+  if (full || !snap) {
+    const { orders, buys } = monthRows(key);
+    return { key, source: full ? "live" : "partial", ...ledgerOf(orders, buys) };
+  }
+  return { key, source: "archive", ...EMPTY_LEDGER, ...snap };
+}
+
+/* Tous les mois connus (activité, clôtures, mois en cours), du plus récent. */
+function knownMonths() {
+  const keys = new Set([currentMonth()]);
+  state.orders.forEach((o) => { const k = closedMonthOf(o); if (k) keys.add(k); });
+  state.supplies.forEach((s) => { const k = monthKey(s.createdAt); if (k) keys.add(k); });
+  Object.keys(state.archives).forEach((k) => keys.add(k));
+  return [...keys].sort().reverse();
+}
+
+/* --------------------------------------------- clôtures --------- */
+/* Chaque mois écoulé est figé dans archives/{AAAA-MM}. La copie est
+   réécrite si une correction (statut, achat oublié…) en change les
+   totaux, tant que le mois reste dans la fenêtre temps réel.        */
+const SNAP_FIELDS = ["gross", "cost", "supplies", "delivered", "cancelled", "items", "buys"];
+const snapSig = (f) => SNAP_FIELDS.map((k) => round2(f[k])).join("|");
+const pendingSnaps = {};
+let snapTimer = 0;
+
+function scheduleArchiveSync() {
+  clearTimeout(snapTimer);
+  snapTimer = setTimeout(syncArchives, 1500);
+}
+
+async function syncArchives() {
+  const { orders, supplies, archives } = state.ready;
+  if (state.archiveBlocked || !orders || !supplies || !archives) return;
+  const now = currentMonth();
+  for (const key of knownMonths()) {
+    if (key >= now || !covered(key)) continue;
+    const { orders: rows, buys } = monthRows(key);
+    const live = ledgerOf(rows, buys);
+    const sig = snapSig(live);
+    const saved = state.archives[key];
+    if (saved ? snapSig(saved) === sig : !(live.delivered || live.cancelled || live.buys)) continue;
+    if (pendingSnaps[key] === sig) continue;
+    pendingSnaps[key] = sig;
+    try {
+      await saveArchive(key, { ...live, closedAt: saved?.closedAt || new Date().toISOString() });
+    } catch (err) {
+      delete pendingSnaps[key];
+      if (err?.code === "permission-denied") {
+        state.archiveBlocked = true;
+        safeRender(renderArchives);
+      } else {
+        console.warn("Clôture du mois", key, err);
+      }
+      return;
+    }
+  }
+}
+
+/* Les commandes soldées avant cette version n'ont pas de mois comptable
+   enregistré : on le pose une fois, à partir de leur dernier statut. */
+const stamped = new Set();
+async function backfillLifecycle() {
+  const fixes = state.orders.filter((o) => !stamped.has(o._id) &&
+    (isFinished(o) ? !o.closedMonth : !!o.closedMonth));
+  if (!fixes.length) return;
+  fixes.forEach((o) => stamped.add(o._id));
+  try {
+    await patchMany(COL.orders, fixes.map((o) => ({
+      id: o._id,
+      data: isFinished(o)
+        ? { closedAt: closedAtOf(o), closedMonth: monthKey(closedAtOf(o)) }
+        : { closedAt: null, closedMonth: null }
+    })));
+  } catch (err) {
+    console.warn("Horodatage des commandes soldées :", err);
+  }
+}
 
 /* Abonnements temps réel : toute écriture (site ou atelier) se reflète
    instantanément dans le dashboard, sans rechargement.               */
@@ -166,23 +378,50 @@ const streamFail = (source) => (err) => {
 
 const onStreamError = streamFail("Firestore");
 
+/* Mois le plus ancien d'un flux tronqué par la fenêtre ("" si complet). */
+const edgeOf = (rows) => (rows.length >= WINDOW ? monthKey(rows[rows.length - 1].createdAt) : "");
+
 async function subscribeAll() {
   stopStreams();
   try {
     unsubs = await Promise.all([
-      watchCol(COL.orders, (rows) => { state.orders = rows; setLive(true); renderAll(); }, streamFail("commandes")),
+      watchCol(COL.orders, (rows) => {
+        state.orders = rows;
+        state.edge.orders = edgeOf(rows);
+        state.ready.orders = true;
+        setLive(true);
+        renderAll();
+        backfillLifecycle();
+      }, streamFail("commandes"), { max: WINDOW }),
       watchCol(COL.quotes, (rows) => { state.quotes = rows; renderAll(); }, streamFail("devis")),
       watchProducts((rows) => {
         state.products = rows.filter((r) => r.id).sort((a, b) => String(a.id).localeCompare(String(b.id)));
         renderAll();
       }, streamFail("produits")),
-      watchCol(COL.supplies, (rows) => { state.supplies = rows; renderAll(); }, streamFail("achats")),
+      watchCol(COL.supplies, (rows) => {
+        state.supplies = rows;
+        state.edge.supplies = edgeOf(rows);
+        state.ready.supplies = true;
+        renderAll();
+      }, streamFail("achats"), { max: WINDOW }),
       watchCategories((rows) => {
         state.categories = rows.sort((a, b) =>
           (num(a.order) - num(b.order)) || String(a.name).localeCompare(String(b.name), "fr"));
         applyCategories(state.categories);
         renderAll();
-      }, streamFail("univers"))
+      }, streamFail("univers")),
+      /* Sans la règle « archives », le reste du dashboard fonctionne :
+         on le signale dans la vue Archives au lieu d'alerter partout. */
+      watchArchives((rows) => {
+        state.archives = Object.fromEntries(rows.map((r) => [r.month, r]));
+        state.ready.archives = true;
+        renderAll();
+      }, (err) => {
+        state.ready.archives = true;
+        state.archiveBlocked = err?.code === "permission-denied";
+        if (!state.archiveBlocked) console.warn("Flux archives :", err);
+        renderAll();
+      })
     ]);
     setLive(true);
   } catch (err) {
@@ -195,9 +434,15 @@ function stopStreams() {
   unsubs = [];
 }
 
+/* Une vue en panne ne doit pas emporter les autres (ni faire croire
+   qu'un enregistrement réussi a échoué).                          */
+function safeRender(fn) {
+  try { fn(); } catch (err) { console.error(`${fn.name} :`, err); }
+}
+
 function renderAll() {
   const stock = stockTable();
-  $("#navOrders").textContent   = state.orders.length;
+  $("#navOrders").textContent   = state.orders.filter(isActive).length;
   $("#navQuotes").textContent   = state.quotes.filter((q) => q.status === "nouveau").length;
   $("#navProducts").textContent = state.products.length || PRODUCTS.length;
   $("#navCats").textContent     = state.categories.length || ROOMS.length;
@@ -206,12 +451,9 @@ function renderAll() {
   $("#navStock").textContent    = stock.length;
   $("#navStock").classList.toggle("alert", stock.some((r) => r.state !== "ok"));
 
-  /* Une vue en panne ne doit pas emporter les autres (ni faire croire
-     qu'un enregistrement réussi a échoué).                          */
-  [renderOverview, renderOrders, renderQuotes, renderProducts, renderCategories, renderStock, renderRevenue]
-    .forEach((fn) => {
-      try { fn(); } catch (err) { console.error(`${fn.name} :`, err); }
-    });
+  [renderOverview, renderOrders, renderQuotes, renderProducts, renderCategories,
+    renderStock, renderRevenue, renderArchives].forEach(safeRender);
+  scheduleArchiveSync();
 }
 
 $("#refreshBtn").addEventListener("click", async () => {
@@ -230,7 +472,8 @@ const VIEWS = {
   products: ["Produits", "Prix, descriptions et visibilité du catalogue"],
   categories: ["Univers", "Les familles de produits affichées en boutique"],
   stock:    ["Stock & achats", "Matières premières et consommation de l'atelier"],
-  revenue:  ["Revenus", "Résultat net mois par mois"]
+  revenue:  ["Revenus", "Résultat net mois par mois"],
+  archives: ["Archives", "Chaque mois clôturé : commandes soldées, achats et résultat"]
 };
 
 function goTo(view) {
@@ -258,81 +501,62 @@ $("#navToggle").addEventListener("click", () => document.body.classList.toggle("
 $("#navBackdrop").addEventListener("click", () => document.body.classList.remove("nav-open"));
 
 /* ======================== 04 · VUE D'ENSEMBLE ======================== */
-function kpiCard({ icon, label, value, delta }) {
+function kpiCard({ icon, label, value, delta, note, tone }) {
   const d = delta
     ? `<div class="delta ${delta.dir}"><i class="bi bi-arrow-${delta.dir === "up" ? "up" : "down"}-right"></i> ${esc(delta.text)}</div>`
     : "";
-  return `<article class="kpi">
+  const n = note ? `<div class="note">${esc(note)}</div>` : "";
+  return `<article class="kpi${tone ? ` ${tone}` : ""}">
       <div class="ico"><i class="bi ${icon}"></i></div>
       <div class="val">${value}</div>
-      <div class="lbl">${esc(label)}</div>${d}
+      <div class="lbl">${esc(label)}</div>${d}${n}
     </article>`;
 }
 
-function monthTotals(offset = 0) {
-  const n = new Date();
-  const d = new Date(n.getFullYear(), n.getMonth() - offset, 1);
-  const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-  const rows = state.orders.filter((o) => monthKey(o.createdAt) === key);
-  const done = rows.filter(isDelivered);
-  const lost = rows.filter(isCancelled);
-  const buys = state.supplies.filter((s) => monthKey(s.createdAt) === key);
-  return {
-    revenue: grossRevenue(done) - cancelCost(lost) - supplyCost(buys),
-    gross: grossRevenue(done),
-    cost: cancelCost(lost),
-    supplies: supplyCost(buys),
-    count: rows.length,
-    delivered: done.length,
-    cancelled: lost.length
-  };
+/* Évolution du net d'un mois à l'autre. */
+function netDelta(now, prev) {
+  if (prev.net) {
+    const pct = Math.round(((now.net - prev.net) / Math.abs(prev.net)) * 100);
+    return { dir: pct >= 0 ? "up" : "down", text: `${pct >= 0 ? "+" : ""}${pct}% vs ${monthShort(prev.key)}` };
+  }
+  return now.net > 0 ? { dir: "up", text: "Premier mois bénéficiaire" } : null;
 }
 
+/* Le tableau de bord ne montre que le MOIS EN COURS : chaque mois repart
+   de zéro, les mois écoulés restent consultables dans les archives. */
 function renderOverview() {
-  const done = deliveredOrders();
-  const lost = cancelledOrders();
-  const gross = grossRevenue(done);
-  const cost = cancelCost(lost);
-  const buys = supplyCost();
-  const avg = done.length ? Math.round(gross / done.length) : 0;
-  const now = monthTotals(0);
-  const prev = monthTotals(1);
-
-  let delta = null;
-  if (prev.revenue > 0) {
-    const pct = Math.round(((now.revenue - prev.revenue) / prev.revenue) * 100);
-    delta = { dir: pct >= 0 ? "up" : "down", text: `${pct >= 0 ? "+" : ""}${pct}% vs mois dernier` };
-  } else if (now.revenue > 0) {
-    delta = { dir: "up", text: "Premier mois encaissé" };
-  }
-
+  const key = currentMonth();
+  const now = monthFigures(key);
+  const prev = monthFigures(shiftMonth(key, -1));
+  const avg = now.delivered ? Math.round(now.gross / now.delivered) : 0;
+  const cumul = knownMonths().reduce((a, k) => a + monthFigures(k).net, 0);
+  const active = state.orders.filter(isActive);
   const newQuotes = state.quotes.filter((q) => q.status === "nouveau").length;
-  const toShip = state.orders.filter((o) => ["nouveau", "confirmee", "atelier"].includes(o.status)).length;
+  const toShip = active.filter((o) => ["nouveau", "confirmee", "atelier"].includes(o.status)).length;
+  const month = monthLabel(key);
 
   $("#kpis").innerHTML = [
-    kpiCard({ icon: "bi-cash-coin",        label: "Résultat net",         value: money(Math.round(gross - cost - buys)), delta }),
-    kpiCard({ icon: "bi-calendar-month",   label: "Net ce mois-ci",       value: money(Math.round(now.revenue)) }),
-    kpiCard({ icon: "bi-truck",            label: "Encaissé (livré, HT livraison)", value: money(gross) }),
-    kpiCard({ icon: "bi-bag-dash",         label: "Achats matières",      value: money(Math.round(buys)) }),
-    kpiCard({ icon: "bi-arrow-down-circle", label: `Annulations (${lost.length}×5 DT)`, value: money(cost) }),
-    kpiCard({ icon: "bi-receipt",          label: "Panier moyen livré",   value: money(avg) }),
-    kpiCard({ icon: "bi-tools",            label: "À préparer",            value: toShip }),
-    kpiCard({ icon: "bi-chat-square-dots", label: "Devis en attente",     value: newQuotes })
+    kpiCard({ icon: "bi-cash-coin", label: `Net · ${month}`, value: money(Math.round(now.net)),
+      delta: netDelta(now, prev), tone: now.net < 0 ? "neg" : "" }),
+    kpiCard({ icon: "bi-truck", label: "Encaissé ce mois-ci", value: money(now.gross),
+      note: `${plural(now.delivered, "livraison")} · hors frais de port` }),
+    kpiCard({ icon: "bi-bag-dash", label: "Achats ce mois-ci", value: money(Math.round(now.supplies)),
+      note: plural(now.buys, "achat") }),
+    kpiCard({ icon: "bi-arrow-down-circle", label: "Annulations ce mois-ci", value: money(now.cost),
+      note: `${now.cancelled} × ${CANCEL_COST} DT` }),
+    kpiCard({ icon: "bi-receipt", label: "Panier moyen livré", value: money(avg) }),
+    kpiCard({ icon: "bi-tools", label: "À préparer", value: toShip, note: `${plural(active.length, "commande")} en cours` }),
+    kpiCard({ icon: "bi-chat-square-dots", label: "Devis en attente", value: newQuotes }),
+    kpiCard({ icon: "bi-archive", label: "Cumul toutes périodes", value: money(Math.round(cumul)),
+      note: `${plural(Math.max(knownMonths().length - 1, 0), "mois archivé", "mois archivés")}` })
   ].join("");
 
   const series = revenueSeries(12);
   $("#chartHome").innerHTML = barsHtml(series);
   $("#revTotal").textContent = money(series.reduce((a, m) => a + m.revenue, 0));
 
-  /* Meilleures ventes : uniquement ce qui a été réellement livré */
-  const tally = {};
-  done.forEach((o) => itemsOf(o).forEach((i) => {
-    const k = i.id || i.name || "?";
-    tally[k] = tally[k] || { name: i.name || k, qty: 0, revenue: 0 };
-    tally[k].qty += num(i.qty);
-    tally[k].revenue += num(i.line) || num(i.price) * num(i.qty);
-  }));
-  const top = Object.values(tally).sort((a, b) => b.revenue - a.revenue).slice(0, 6);
+  /* Meilleures ventes du mois : uniquement ce qui a été réellement livré */
+  const top = (now.top || []).slice(0, 6);
   const max = top[0]?.revenue || 1;
 
   $("#topProducts").innerHTML = top.length
@@ -348,19 +572,19 @@ function renderOverview() {
           <div class="muted mt-1" style="font-size:.74rem">${money(t.revenue)}</div>
         </div>
       </div>`).join("")
-    : `<div class="empty"><i class="bi bi-graph-up"></i>Aucune vente enregistrée pour le moment.</div>`;
+    : `<div class="empty"><i class="bi bi-graph-up"></i>Aucune livraison ce mois-ci pour le moment.</div>`;
 
-  /* Dernières lignes */
-  $("#recentOrders").innerHTML = state.orders.length
-    ? state.orders.slice(0, 6).map((o) => `
+  /* Commandes en cours : les soldées vivent dans les archives */
+  $("#recentOrders").innerHTML = active.length
+    ? active.slice(0, 6).map((o) => `
       <tr>
-        <td class="ref" data-label="Référence">${esc(o.ref || "—")}</td>
+        <td class="ref lead" data-label="Référence">${esc(o.ref || "—")}</td>
         <td class="muted" data-label="Date">${fmtDate(o.createdAt)}</td>
         <td data-label="Client">${esc(o.customer?.name || "—")}</td>
         <td class="num" data-label="Total">${money(num(o.total))}</td>
         <td data-label="Statut">${pill(ORDER_STATUS, o.status)}</td>
       </tr>`).join("")
-    : emptyRow(5, "bi-bag", "Aucune commande pour l'instant.");
+    : emptyRow(5, "bi-check2-all", "Aucune commande en cours : tout est livré.");
 
   $("#recentQuotes").innerHTML = state.quotes.length
     ? state.quotes.slice(0, 6).map((q) => `
@@ -378,22 +602,32 @@ function fillFilter(sel, list, allLabel) {
   sel.innerHTML = `<option value="">${allLabel}</option>` +
     list.map((s) => `<option value="${s.key}">${s.label}</option>`).join("");
 }
-fillFilter($("#orderFilter"), ORDER_STATUS, "Tous les statuts");
 fillFilter($("#quoteFilter"), QUOTE_STATUS, "Tous les statuts");
 
-function filteredOrders() {
-  const q = $("#orderSearch").value.trim().toLowerCase();
-  const st = $("#orderFilter").value;
-  return state.orders.filter((o) => {
-    if (st && o.status !== st) return false;
-    if (!q) return true;
-    const hay = [o.ref, o.customer?.name, o.customer?.phone, o.customer?.addr,
-                 ...itemsOf(o).map((i) => i.name)].join(" ").toLowerCase();
-    return hay.includes(q);
-  });
+const ACTIVE_STATUS = ORDER_STATUS.filter((s) => !FINISHED_STATUS.includes(s.key));
+const ARCH_STATUS = ORDER_STATUS.filter((s) => FINISHED_STATUS.includes(s.key));
+
+const orderMatches = (o, q) => !q || [o.ref, o.customer?.name, o.customer?.phone, o.customer?.addr,
+  ...itemsOf(o).map((i) => i.name)].join(" ").toLowerCase().includes(q);
+
+/* Pastilles de filtre avec compteur (plus lisibles qu'une liste
+   déroulante, surtout au doigt). */
+function chipsHtml(list, rows, active, attr) {
+  const chip = (key, label, n) =>
+    `<button type="button" class="chip${active === key ? " active" : ""}" ${attr}="${key}" aria-pressed="${active === key}">
+      ${esc(label)}<span class="n">${n}</span></button>`;
+  return chip("", "Toutes", rows.length) +
+    list.map((s) => chip(s.key, s.label, rows.filter((o) => o.status === s.key).length)).join("");
 }
 
-function orderDetail(o) {
+/* La liste ne montre que les commandes EN COURS. */
+function filteredOrders() {
+  const q = $("#orderSearch").value.trim().toLowerCase();
+  const st = state.orderFilter;
+  return state.orders.filter((o) => isActive(o) && (!st || o.status === st) && orderMatches(o, q));
+}
+
+function orderDetail(o, { archived = false } = {}) {
   const lines = itemsOf(o).map((i) => `
     <div class="line-item">
       <span>${esc(i.name)} <span class="muted">· ${hasSocle(i) ? `${esc(socleName(i.socle))} × ` : "× "}${num(i.qty)}</span></span>
@@ -413,7 +647,8 @@ function orderDetail(o) {
         </div>
         <div>
           <h4>Commande</h4>
-          <p class="muted">${fmtDateTime(o.createdAt)}</p>
+          <p class="muted">Passée le ${fmtDateTime(o.createdAt)}</p>
+          ${isFinished(o) ? `<p class="muted">${isDelivered(o) ? "Livrée" : "Annulée"} le ${fmtDateTime(closedAtOf(o))} · comptée en ${esc(monthLabel(closedMonthOf(o)))}</p>` : ""}
           <p class="muted">Origine : ${esc(o.source || "boutique")} · Paiement à la livraison</p>
         </div>
         <div style="grid-column:1/-1">
@@ -423,24 +658,33 @@ function orderDetail(o) {
           <div class="line-item"><span class="muted">Livraison</span><span>${num(o.shipping) ? money(num(o.shipping)) : "Offerte"}</span></div>
           <div class="line-item"><strong>Total</strong><strong>${money(num(o.total))}</strong></div>
         </div>
-        <div style="grid-column:1/-1" class="d-flex gap-2 flex-wrap">
+        <div class="detail-actions">
           <button class="btn-bt btn-sm-bt" type="button" data-edit-order="${esc(o._id)}">
             <i class="bi bi-pencil"></i> Modifier la commande
           </button>
-          <button class="btn-bt btn-danger-soft btn-sm-bt" type="button" data-del-order="${esc(o._id)}">
-            <i class="bi bi-trash3"></i> Supprimer la commande
-          </button>
+          ${archived
+            ? `<label class="fix-status"><span>Corriger le statut</span>
+                ${statusSelect(ORDER_STATUS, o.status, `data-order-status="${esc(o._id)}" aria-label="Corriger le statut"`)}</label>`
+            : `<button class="btn-bt btn-danger-soft btn-sm-bt" type="button" data-del-order="${esc(o._id)}">
+                <i class="bi bi-trash3"></i> Supprimer</button>`}
         </div>
       </div>
     </td></tr>`;
 }
 
 function renderOrders() {
+  const active = state.orders.filter(isActive);
+  if (state.orderFilter && !ACTIVE_STATUS.some((s) => s.key === state.orderFilter)) state.orderFilter = "";
+  $("#orderChips").innerHTML = chipsHtml(ACTIVE_STATUS, active, state.orderFilter, "data-order-chip");
+  const closedNow = state.orders.filter((o) => closedMonthOf(o) === currentMonth()).length;
+  $("#ordersHint").textContent =
+    `${plural(active.length, "commande")} en cours · ${plural(closedNow, "soldée")} ce mois-ci, rangée${closedNow > 1 ? "s" : ""} dans les archives`;
+
   const rows = filteredOrders();
   $("#ordersBody").innerHTML = rows.length
     ? rows.map((o) => `
-      <tr>
-        <td class="ref" data-label="Référence">${esc(o.ref || "—")}</td>
+      <tr class="${state.openOrder === o._id ? "is-open" : ""}">
+        <td class="ref lead" data-label="Référence">${esc(o.ref || "—")}</td>
         <td class="muted" data-label="Date">${fmtDate(o.createdAt)}</td>
         <td data-label="Client">
           <div class="fw-bold">${esc(o.customer?.name || "—")}</div>
@@ -450,18 +694,25 @@ function renderOrders() {
         <td class="num fw-bold" data-label="Total">${money(num(o.total))}</td>
         <td data-label="Statut">${statusSelect(ORDER_STATUS, o.status, `data-order-status="${esc(o._id)}"`)}</td>
         <td class="acts">
-          <button class="icon-btn" type="button" data-open-order="${esc(o._id)}" aria-label="Détails"
-                  style="width:32px;height:32px;flex:0 0 32px">
+          <button class="icon-btn sm" type="button" data-open-order="${esc(o._id)}"
+                  aria-label="Détails" aria-expanded="${state.openOrder === o._id}">
             <i class="bi bi-chevron-${state.openOrder === o._id ? "up" : "down"}"></i>
           </button>
         </td>
       </tr>
       ${state.openOrder === o._id ? orderDetail(o) : ""}`).join("")
-    : emptyRow(7, "bi-inbox", "Aucune commande ne correspond à ce filtre.");
+    : active.length
+      ? emptyRow(7, "bi-funnel", "Aucune commande en cours ne correspond à ce filtre.")
+      : emptyRow(7, "bi-check2-all", "Aucune commande en cours. Les commandes livrées et annulées sont dans les archives.");
 }
 
 $("#orderSearch").addEventListener("input", renderOrders);
-$("#orderFilter").addEventListener("change", renderOrders);
+$("#orderChips").addEventListener("click", (e) => {
+  const c = e.target.closest("[data-order-chip]");
+  if (!c) return;
+  state.orderFilter = c.dataset.orderChip;
+  renderOrders();
+});
 
 $("#ordersBody").addEventListener("click", (e) => {
   const open = e.target.closest("[data-open-order]");
@@ -476,15 +727,34 @@ document.addEventListener("change", async (e) => {
   if (!sel) return;
   const id = sel.dataset.orderStatus;
   const value = sel.value;
+  const o = findOrder(id);
+  const wasFinished = !!o && isFinished(o);
+  /* Une commande soldée quitte la liste : on confirme pour éviter un
+     changement accidentel au doigt. */
+  if (o && FINISHED_STATUS.includes(value) && !wasFinished &&
+      !confirm(`${o.ref || "Cette commande"} passe « ${statusDef(ORDER_STATUS, value).label} » et sera rangée dans les archives de ${monthLabel(currentMonth())}. Continuer ?`)) {
+    sel.value = o.status;
+    return;
+  }
   sel.disabled = true;
   try {
-    await setStatus(COL.orders, id, value);
-    const o = state.orders.find((x) => x._id === id);
-    if (o) o.status = value;
-    toast(`Commande ${o?.ref || ""} → ${statusDef(ORDER_STATUS, value).label}`, "bi-check2-circle");
+    const stamps = lifecycle(o, value, new Date().toISOString());
+    await setStatus(COL.orders, id, value, stamps);
+    if (o) Object.assign(o, stamps);
+    const label = statusDef(ORDER_STATUS, value).label;
+    if (FINISHED_STATUS.includes(value)) {
+      toast(`${o?.ref || "Commande"} → ${label} · archivée dans ${monthLabel(stamps.closedMonth)}`, "bi-archive");
+    } else if (wasFinished) {
+      toast(`${o?.ref || "Commande"} → ${label} · de retour dans les commandes en cours`, "bi-arrow-counterclockwise");
+    } else {
+      toast(`${o?.ref || "Commande"} → ${label}`, "bi-check2-circle");
+    }
+    if (state.openOrder === id && FINISHED_STATUS.includes(value)) state.openOrder = null;
+    if (state.openArch === id && !FINISHED_STATUS.includes(value)) state.openArch = null;
     renderAll();
   } catch (err) {
     toast("Mise à jour refusée : " + (err?.message || "erreur"), "bi-exclamation-triangle");
+    if (o) sel.value = o.status;
   } finally {
     sel.disabled = false;
   }
@@ -493,8 +763,8 @@ document.addEventListener("change", async (e) => {
 document.addEventListener("click", async (e) => {
   const btn = e.target.closest("[data-del-order]");
   if (!btn) return;
-  const o = state.orders.find((x) => x._id === btn.dataset.delOrder);
-  if (!confirm(`Supprimer définitivement la commande ${o?.ref || ""} ?`)) return;
+  const o = findOrder(btn.dataset.delOrder);
+  if (!confirm(`Supprimer définitivement la commande ${o?.ref || ""} ?\nPour une vente perdue, préférez le statut « Annulée » : elle restera dans les archives.`)) return;
   try {
     await removeDoc(COL.orders, btn.dataset.delOrder);
     state.orders = state.orders.filter((x) => x._id !== btn.dataset.delOrder);
@@ -511,23 +781,14 @@ $("#exportOrders").addEventListener("click", () => {
   const rows = filteredOrders();
   if (!rows.length) { toast("Rien à exporter", "bi-info-circle"); return; }
 
-  const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const head = ["Référence", "Date", "Statut", "Client", "Téléphone", "Adresse", "Articles", "Sous-total", "Livraison", "Total"];
-  const body = rows.map((o) => [
+  downloadCsv(`beteech-commandes-en-cours-${isoDay(new Date())}.csv`, head, rows.map((o) => [
     o.ref, fmtDateTime(o.createdAt), statusDef(ORDER_STATUS, o.status).label,
     o.customer?.name, o.customer?.phone, o.customer?.addr,
     itemsOf(o).map((i) => `${i.name} x${i.qty}`).join(" | "),
     num(o.subtotal), num(o.shipping), num(o.total)
-  ].map(cell).join(";"));
-
-  const csv = "\uFEFF" + [head.map(cell).join(";"), ...body].join("\r\n");
-  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `beteech-commandes-${new Date().toISOString().slice(0, 10)}.csv`;
-  a.click();
-  URL.revokeObjectURL(url);
-  toast(`${rows.length} commande${rows.length > 1 ? "s" : ""} exportée${rows.length > 1 ? "s" : ""}`, "bi-download");
+  ]));
+  toast(`${plural(rows.length, "commande")} exportée${rows.length > 1 ? "s" : ""}`, "bi-download");
 });
 
 /* ================== 05b · SAISIE D'UNE COMMANDE ===================== */
@@ -634,7 +895,7 @@ $("#oItem").addEventListener("input", () => {
 });
 
 function openOrderForm(o) {
-  editingOrder = o?._id || null;
+  editingOrder = o || null;
   draftLines = itemsOf(o || {}).map((i) => {
     const lamp = hasSocle(i);
     return {
@@ -659,7 +920,7 @@ function openOrderForm(o) {
   $("#oPrice").value = "";
   $("#oQty").value   = 1;
   $("#oSocle").value = firstFreeSocle();
-  $("#oDate").value  = (o?.createdAt || new Date().toISOString()).slice(0, 10);
+  $("#oDate").value  = isoDay(o?.createdAt || new Date());
   $("#oStatus").value = o?.status || "livree";
 
   /* Sur une commande existante, les montants déjà enregistrés font foi. */
@@ -679,7 +940,7 @@ $("#newOrder").addEventListener("click", () => openOrderForm(null));
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-edit-order]");
   if (!b) return;
-  const found = state.orders.find((x) => x._id === b.dataset.editOrder);
+  const found = findOrder(b.dataset.editOrder);
   if (found) openOrderForm(found);
 });
 
@@ -741,28 +1002,49 @@ $("#orderForm").addEventListener("submit", async (e) => {
   if (!(subtotal > 0)) fail("amount", "Le prix des articles doit être supérieur à 0.");
   if (bad) return;
 
-  const day = $("#oDate").value ? new Date(`${$("#oDate").value}T12:00:00`) : new Date();
+  const typed = $("#oDate").value;
+  const today = isoDay(new Date());
+  const prev = editingOrder;
+  const status = $("#oStatus").value;
+  const dateChanged = !!prev && typed !== isoDay(prev.createdAt);
+  /* Saisie du jour : l'heure réelle ; autre jour : midi (évite tout
+     glissement de date entre fuseaux). */
+  const day = !typed || typed === today ? new Date() : new Date(`${typed}T12:00:00`);
+  const dayIso = day.toISOString();
   const stamp = `${String(day.getFullYear()).slice(2)}${String(day.getMonth() + 1).padStart(2, "0")}${String(day.getDate()).padStart(2, "0")}`;
+
+  /* Horodatages du cycle de vie : la date saisie fixe le mois comptable
+     d'une vente déjà livrée ; un simple changement de statut prend la
+     date du jour ; sinon on garde l'historique existant.             */
+  let stamps = {};
+  if (!prev) stamps = lifecycle(null, status, dayIso);
+  else if (dateChanged) stamps = lifecycle(null, status, dayIso);
+  else if (prev.status !== status) stamps = lifecycle(prev, status, new Date().toISOString());
 
   const btn = $("#orderSave");
   btn.disabled = true;
   try {
     const record = {
-      createdAt: day.toISOString(),
-      status: $("#oStatus").value,
-      /* La date saisie pilote aussi la consommation du magasin. */
-      statusAt: day.toISOString(),
+      createdAt: !prev || dateChanged ? dayIso : prev.createdAt,
+      status,
+      ...stamps,
       customer: { name, phone, addr },
       items: draftLines.map((l) => ({ ...l })),
       subtotal, shipping, total,
       payment: "livraison"
     };
-    if (editingOrder) {
-      await patchDoc(COL.orders, editingOrder, record);
-      toast("Commande mise à jour", "bi-check2-circle");
+    const closedIn = FINISHED_STATUS.includes(status)
+      ? (record.closedMonth || closedMonthOf({ ...prev, ...record }))
+      : "";
+    const where = closedIn ? ` · archivée dans ${monthLabel(closedIn)}` : "";
+    if (prev) {
+      await patchDoc(COL.orders, prev._id, record);
+      Object.assign(prev, record);
+      toast(`Commande mise à jour${where}`, closedIn ? "bi-archive" : "bi-check2-circle");
+      renderAll();
     } else {
       await addOrder({ ...record, ref: `BT-${stamp}-${Math.floor(1000 + Math.random() * 9000)}`, source: "atelier" });
-      toast("Commande enregistrée", "bi-bag-check");
+      toast(`Commande enregistrée${where}`, closedIn ? "bi-archive" : "bi-bag-check");
     }
     orderModal.hide();
   } catch (err) {
@@ -1539,9 +1821,9 @@ const LIVE_KINDS = SUPPLY_KINDS.filter((k) => !k.legacy);
 
 const producedOrders = () => state.orders.filter((o) => CONSUMING_STATUS.includes(o.status));
 
-/* Date à laquelle la commande a puisé dans le magasin : l'horodatage du
-   changement de statut si on le connaît, sinon la date de la commande. */
-const consumedAt = (o) => String(o.statusAt || o.createdAt || "");
+/* Date à laquelle la commande a puisé dans le magasin : son entrée en
+   production si on la connaît, sinon son dernier statut ou sa date. */
+const consumedAt = (o) => String(o.producedAt || o.statusAt || o.createdAt || "");
 
 /* Chronologie des sorties, de la plus ancienne à la plus récente. */
 function consumptionTimeline() {
@@ -1703,11 +1985,17 @@ function renderStock() {
 
   publishSocles(rows);
 
+  /* Le magasin compte TOUS les achats ; la dépense, elle, est mensuelle. */
+  const now = monthFigures(currentMonth());
+  const prev = monthFigures(shiftMonth(currentMonth(), -1));
+
   $("#stockKpis").innerHTML = [
-    kpiCard({ icon: "bi-boxes",          label: "Valeur du stock restant", value: money(Math.round(rows.reduce((a, r) => a + r.value, 0))) }),
-    kpiCard({ icon: "bi-bag-dash",       label: "Achats matières (total)", value: money(Math.round(supplyCost())) }),
+    kpiCard({ icon: "bi-boxes",          label: "Valeur du stock restant", value: money(Math.round(rows.reduce((a, r) => a + r.value, 0))),
+      note: "Tous achats confondus" }),
+    kpiCard({ icon: "bi-bag-dash",       label: "Achats ce mois-ci", value: money(Math.round(now.supplies)),
+      note: `${plural(now.buys, "achat")} · ${money(Math.round(prev.supplies))} en ${monthShort(prev.key)}` }),
     kpiCard({ icon: "bi-calculator",     label: "Coût matière par lampe",  value: perLamp ? money(Math.round(perLamp * 10) / 10) : "—" }),
-    kpiCard({ icon: "bi-exclamation-triangle", label: "Alertes de réassort", value: alerts })
+    kpiCard({ icon: "bi-exclamation-triangle", label: "Alertes de réassort", value: alerts, tone: alerts ? "warn" : "" })
   ].join("");
 
   $("#stockHint").textContent = used.orders
@@ -1762,28 +2050,45 @@ function renderStock() {
 const fmtQty = (n) => (Number.isInteger(n) ? String(n) : (Math.round(n * 100) / 100).toLocaleString("fr-FR"));
 
 /* ------------------------------------------- journal des achats --- */
+/* Le journal affiche le mois choisi (par défaut le mois en cours) ; les
+   achats plus anciens restent dans le magasin et dans les archives.  */
 fillFilter($("#supplyFilter"), SUPPLY_KINDS, "Toutes les matières");
+
+function fillSupplyMonths() {
+  const now = currentMonth();
+  const keys = new Set([now, ...state.supplies.map((s) => monthKey(s.createdAt)).filter(Boolean)]);
+  if (state.supplyMonth !== "all") keys.add(state.supplyMonth);
+  const list = [...keys].sort().reverse();
+  const html = list.map((k) =>
+    `<option value="${k}">${k === now ? `Ce mois-ci · ${monthLabel(k)}` : monthLabel(k)}</option>`).join("") +
+    `<option value="all">Tout l'historique</option>`;
+  const sel = $("#supplyMonth");
+  if (sel.innerHTML !== html) sel.innerHTML = html;
+  sel.value = state.supplyMonth;
+}
 
 function filteredSupplies() {
   const q = $("#supplySearch").value.trim().toLowerCase();
   const kind = $("#supplyFilter").value;
+  const month = state.supplyMonth;
   return state.supplies.filter((s) => {
+    if (month !== "all" && monthKey(s.createdAt) !== month) return false;
     if (kind && (s.kind || "autre") !== kind) return false;
     if (!q) return true;
     return [s.title, s.supplier, s.note].join(" ").toLowerCase().includes(q);
   });
 }
 
-function renderSupplies() {
-  const rows = filteredSupplies();
+function lastUseAt() {
   const timeline = consumptionTimeline();
-  const lastUse = timeline.length ? timeline[timeline.length - 1].at : "";
+  return timeline.length ? timeline[timeline.length - 1].at : "";
+}
 
-  $("#suppliesBody").innerHTML = rows.length
-    ? rows.map((s) => `
+function supplyRow(s, lastUse) {
+  return `
       <tr>
         <td class="muted" data-label="Date">${fmtDate(s.createdAt)}</td>
-        <td data-label="Désignation">
+        <td class="lead" data-label="Désignation">
           <div class="fw-bold">${esc(s.title || "—")}
             ${lastUse && String(s.createdAt) > lastUse
               ? `<span class="pill ok"><i class="bi bi-stars"></i>Neuf</span>` : ""}
@@ -1796,15 +2101,44 @@ function renderSupplies() {
         <td class="num muted" data-label="Prix unitaire">${money(num(s.price))}</td>
         <td class="num fw-bold" data-label="Total">${money(num(s.total))}</td>
         <td class="acts">
-          <button class="icon-btn" type="button" data-edit-supply="${esc(s._id)}" aria-label="Modifier"
-                  style="width:32px;height:32px;flex:0 0 32px"><i class="bi bi-pencil"></i></button>
+          <button class="icon-btn sm" type="button" data-edit-supply="${esc(s._id)}" aria-label="Modifier l'achat">
+            <i class="bi bi-pencil"></i></button>
         </td>
-      </tr>`).join("")
-    : emptyRow(8, "bi-receipt-cutoff", "Aucun achat ne correspond à ce filtre.");
+      </tr>`;
+}
+
+function renderSupplies() {
+  fillSupplyMonths();
+  const rows = filteredSupplies();
+  const lastUse = lastUseAt();
+  const month = state.supplyMonth;
+  const now = currentMonth();
+  const total = supplyCost(rows);
+  const period = month === "all" ? "sur tout l'historique" : month === now ? "ce mois-ci" : `en ${monthLabel(month)}`;
+
+  $("#supplySum").innerHTML = `
+    <span><i class="bi bi-receipt"></i> ${plural(rows.length, "achat")} ${period}</span>
+    <strong>${money(Math.round(total * 100) / 100)}</strong>
+    ${month !== "all" && month !== now
+      ? `<button type="button" class="link-btn" data-arch-open="${month}"><i class="bi bi-archive"></i> Voir l'archive du mois</button>`
+      : ""}`;
+
+  const any = state.supplies.some((s) => month === "all" || monthKey(s.createdAt) === month);
+  $("#suppliesBody").innerHTML = rows.length
+    ? rows.map((s) => supplyRow(s, lastUse)).join("")
+    : any
+      ? emptyRow(8, "bi-funnel", "Aucun achat ne correspond à ce filtre.")
+      : emptyRow(8, "bi-receipt-cutoff", month === now
+        ? "Aucun achat ce mois-ci. Les achats précédents restent comptés dans le magasin."
+        : "Aucun achat sur cette période.");
 }
 
 $("#supplySearch").addEventListener("input", renderSupplies);
 $("#supplyFilter").addEventListener("change", renderSupplies);
+$("#supplyMonth").addEventListener("change", (e) => {
+  state.supplyMonth = e.target.value || currentMonth();
+  renderSupplies();
+});
 
 /* ------------------------------------------------ saisie achat --- */
 const supplyModal = new bootstrap.Modal($("#supplyModal"));
@@ -1844,7 +2178,7 @@ function openSupply(s) {
   $("#sQty").value = s?.qty ?? "";
   $("#sUnit").value = s?.unit || def.unit;
   $("#sPrice").value = s?.price ?? "";
-  $("#sDate").value = (s?.createdAt || new Date().toISOString()).slice(0, 10);
+  $("#sDate").value = isoDay(s?.createdAt || new Date());
   $("#sSupplier").value = s?.supplier || "";
   $("#sMin").value = s?.min || "";
   $("#sPerItem").value = s ? num(s.perItem) : def.perItem;
@@ -1858,9 +2192,12 @@ function openSupply(s) {
 
 $("#newSupply").addEventListener("click", () => openSupply(null));
 
-$("#suppliesBody").addEventListener("click", (e) => {
+/* Modifier un achat depuis le journal ou depuis les archives. */
+document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-edit-supply]");
-  if (b) openSupply(state.supplies.find((s) => s._id === b.dataset.editSupply));
+  if (!b) return;
+  const s = findSupply(b.dataset.editSupply);
+  if (s) openSupply(s);
 });
 
 $("#supplyForm").addEventListener("submit", async (e) => {
@@ -1878,7 +2215,12 @@ $("#supplyForm").addEventListener("submit", async (e) => {
   if (!(price > 0)) fail("price", "Prix unitaire supérieur à 0.");
   if (bad) return;
 
-  const day = $("#sDate").value ? new Date(`${$("#sDate").value}T12:00:00`) : new Date();
+  const typed = $("#sDate").value;
+  const prevSupply = editingSupply ? findSupply(editingSupply) : null;
+  /* Date inchangée : on garde l'horodatage d'origine (ordre du magasin). */
+  const createdAt = prevSupply && typed === isoDay(prevSupply.createdAt)
+    ? prevSupply.createdAt
+    : (!typed || typed === isoDay(new Date()) ? new Date() : new Date(`${typed}T12:00:00`)).toISOString();
   const record = {
     kind: $("#sKind").value,
     title,
@@ -1890,16 +2232,24 @@ $("#supplyForm").addEventListener("submit", async (e) => {
     perItem: num($("#sPerItem").value),
     perOrder: num($("#sPerOrder").value),
     note: $("#sNote").value.trim(),
-    createdAt: day.toISOString()
+    createdAt
   };
 
   const btn = $("#supplySave");
   btn.disabled = true;
   try {
-    if (editingSupply) await patchDoc(COL.supplies, editingSupply, record);
-    else await addSupply(record);
+    if (editingSupply) {
+      await patchDoc(COL.supplies, editingSupply, record);
+      if (prevSupply) Object.assign(prevSupply, record);
+    } else {
+      await addSupply(record);
+    }
     supplyModal.hide();
-    toast(`${title} · ${money(record.total)} enregistré`, "bi-bag-check");
+    /* Le journal suit l'achat saisi, même daté d'un autre mois. */
+    const month = monthKey(createdAt);
+    if (state.supplyMonth !== "all") state.supplyMonth = month;
+    toast(`${title} · ${money(record.total)} enregistré${month !== currentMonth() ? ` en ${monthLabel(month)}` : ""}`, "bi-bag-check");
+    renderAll();
   } catch (err) {
     $("[data-serr='title']").textContent = "Enregistrement refusé : " + (err?.message || "erreur");
   } finally {
@@ -1912,48 +2262,29 @@ $("#supplyDelete").addEventListener("click", async () => {
   if (!confirm("Supprimer définitivement cet achat ? Le stock sera recalculé.")) return;
   try {
     await removeDoc(COL.supplies, editingSupply);
+    const gone = editingSupply;
+    state.supplies = state.supplies.filter((s) => s._id !== gone);
+    Object.values(monthCache).forEach((c) => { c.supplies = c.supplies.filter((s) => s._id !== gone); });
     supplyModal.hide();
     toast("Achat supprimé", "bi-trash3");
+    renderAll();
   } catch (err) {
     toast("Suppression impossible : " + (err?.message || "erreur"), "bi-exclamation-triangle");
   }
 });
 
 /* =========================== 09 · REVENUS ============================ */
+/* Chaque mois a son propre compte : livré hors livraison − 5 DT par
+   annulation − achats de matières. Une vente compte dans le mois où
+   elle a été livrée (paiement à la livraison).                      */
 function revenueSeries(months) {
-  const now = new Date();
+  const end = currentMonth();
   const slots = [];
   for (let i = months - 1; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    slots.push({
-      key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`,
-      label: d.toLocaleDateString("fr-FR", { month: "short" }).replace(".", ""),
-      full: d.toLocaleDateString("fr-FR", { month: "long", year: "numeric" }),
-      isNow: i === 0,
-      revenue: 0, gross: 0, cost: 0, supplies: 0, orders: 0, items: 0, cancelled: 0
-    });
+    const key = shiftMonth(end, -i);
+    const f = monthFigures(key);
+    slots.push({ ...f, label: monthShort(key), full: monthLabel(key), isNow: i === 0, revenue: Math.round(f.net) });
   }
-  const index = Object.fromEntries(slots.map((s) => [s.key, s]));
-
-  /* Un mois cumule le net : livré hors livraison − 5 DT par annulation
-     − les achats de matières. Le cumul se reporte sur le mois suivant. */
-  state.orders.forEach((o) => {
-    const s = index[monthKey(o.createdAt)];
-    if (!s) return;
-    if (isDelivered(o)) {
-      s.gross += earned(o);
-      s.orders += 1;
-      s.items += qtyOf(o);
-    } else if (isCancelled(o)) {
-      s.cost += CANCEL_COST;
-      s.cancelled += 1;
-    }
-  });
-  state.supplies.forEach((b) => {
-    const s = index[monthKey(b.createdAt)];
-    if (s) s.supplies += num(b.total);
-  });
-  slots.forEach((s) => { s.revenue = Math.round(s.gross - s.cost - s.supplies); });
   return slots;
 }
 
@@ -1970,45 +2301,53 @@ function barsHtml(series) {
 function renderRevenue() {
   const months = Number($("#revRange").value) || 12;
   const series = revenueSeries(months);
-  const done = deliveredOrders();
   const net = series.reduce((a, s) => a + s.revenue, 0);
   const gross = series.reduce((a, s) => a + s.gross, 0);
   const cost = series.reduce((a, s) => a + s.cost, 0);
   const buys = series.reduce((a, s) => a + s.supplies, 0);
   const lost = series.reduce((a, s) => a + s.cancelled, 0);
+  const done = series.reduce((a, s) => a + s.delivered, 0);
 
   $("#revKpis").innerHTML = [
-    kpiCard({ icon: "bi-cash-stack",       label: `Résultat net sur ${months} mois`, value: money(Math.round(net)) }),
-    kpiCard({ icon: "bi-truck",            label: "Encaissé hors livraison",         value: money(gross) }),
-    kpiCard({ icon: "bi-bag-dash",         label: "Achats matières",                 value: money(Math.round(buys)) }),
-    kpiCard({ icon: "bi-x-octagon",        label: `Annulations (${lost})`,           value: money(cost) })
+    kpiCard({ icon: "bi-cash-stack", label: `Résultat net sur ${months} mois`, value: money(Math.round(net)), tone: net < 0 ? "neg" : "" }),
+    kpiCard({ icon: "bi-truck",      label: "Encaissé hors livraison", value: money(Math.round(gross)), note: plural(done, "livraison") }),
+    kpiCard({ icon: "bi-bag-dash",   label: "Achats matières", value: money(Math.round(buys)) }),
+    kpiCard({ icon: "bi-x-octagon",  label: "Annulations", value: money(cost), note: `${lost} × ${CANCEL_COST} DT` })
   ].join("");
 
   $("#chartRevenue").innerHTML = barsHtml(series);
 
   let running = 0;
-  $("#revBody").innerHTML = [...series].map((s) => {
+  $("#revBody").innerHTML = series.map((s) => {
     running += s.revenue;
-    return { s, running };
-  }).reverse().map(({ s, running: cum }) => `
-    <tr>
-      <td class="fw-bold text-capitalize" data-label="Mois">${esc(s.full)}</td>
-      <td class="num" data-label="Livrées">${s.orders}</td>
-      <td class="num" data-label="Articles">${s.items}</td>
+    return { s, cum: running };
+  }).reverse().map(({ s, cum }) => {
+    const tag = s.isNow
+      ? `<span class="pill info"><i class="bi bi-broadcast"></i>En cours</span>`
+      : state.archives[s.key]
+        ? `<span class="pill ok"><i class="bi bi-lock"></i>Clôturé</span>`
+        : "";
+    return `
+    <tr class="row-link" data-arch-open="${s.key}" tabindex="0" title="Ouvrir l'archive de ${esc(s.full)}">
+      <td class="lead" data-label="Mois"><span class="fw-bold text-capitalize">${esc(s.full)}</span> ${tag}</td>
+      <td class="num" data-label="Livrées">${s.delivered}</td>
+      <td class="num" data-label="Encaissé">${s.gross ? money(Math.round(s.gross)) : "—"}</td>
       <td class="num" data-label="Annulations">${s.cost ? `<span class="neg">−${money(s.cost)}</span>` : "—"}</td>
       <td class="num" data-label="Achats">${s.supplies ? `<span class="neg">−${money(Math.round(s.supplies))}</span>` : "—"}</td>
       <td class="num fw-bold ${s.revenue < 0 ? "neg" : ""}" data-label="Net du mois">${money(s.revenue)}</td>
       <td class="num muted" data-label="Cumul">${money(Math.round(cum))}</td>
-    </tr>`).join("");
+      <td class="acts"><span class="icon-btn sm" aria-hidden="true"><i class="bi bi-archive"></i></span></td>
+    </tr>`;
+  }).join("");
 
-  /* Répartition par univers */
+  /* Répartition par univers sur la période choisie */
   const byCat = {};
-  done.forEach((o) => itemsOf(o).forEach((i) => {
-    const k = i.cat || "Autre";
-    byCat[k] = (byCat[k] || 0) + (num(i.line) || num(i.price) * num(i.qty));
+  series.forEach((s) => Object.entries(s.byCat || {}).forEach(([k, v]) => {
+    byCat[k] = (byCat[k] || 0) + num(v);
   }));
   const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
   const catMax = cats[0]?.[1] || 1;
+  $("#catSplitHint").textContent = `${months} derniers mois`;
 
   $("#catSplit").innerHTML = cats.length
     ? cats.map(([k, v], i) => `
@@ -2017,22 +2356,224 @@ function renderRevenue() {
         <div class="flex-grow-1 min-w-0">
           <div class="d-flex justify-content-between gap-2">
             <span class="fw-bold" style="font-size:.84rem">${esc(k)}</span>
-            <span class="muted" style="font-size:.78rem">${money(v)}</span>
+            <span class="muted" style="font-size:.78rem">${money(Math.round(v))}</span>
           </div>
           <div class="bar-bg"><div class="bar-fill-h" style="width:${Math.round((v / catMax) * 100)}%"></div></div>
         </div>
       </div>`).join("")
-    : `<div class="empty"><i class="bi bi-pie-chart"></i>Pas encore de ventes à répartir.</div>`;
+    : `<div class="empty"><i class="bi bi-pie-chart"></i>Pas encore de ventes à répartir sur cette période.</div>`;
 }
 
 $("#revRange").addEventListener("change", renderRevenue);
+
+/* Ouvrir l'archive d'un mois (tableau des revenus, journal des achats). */
+function openArchive(key) {
+  state.archMonth = key;
+  state.openArch = null;
+  state.archFilter = "";
+  $("#archSearch").value = "";
+  goTo("archives");
+  safeRender(renderArchives);
+}
+document.addEventListener("click", (e) => {
+  const r = e.target.closest("[data-arch-open]");
+  if (r) openArchive(r.dataset.archOpen);
+});
+$("#revBody").addEventListener("keydown", (e) => {
+  const r = e.target.closest("[data-arch-open]");
+  if (r && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openArchive(r.dataset.archOpen); }
+});
+
+/* ========================== 09b · ARCHIVES ========================== */
+/* Rien n'est jamais effacé : chaque mois garde ses commandes soldées,
+   ses achats et sa clôture. Le mois en cours y figure aussi, en direct. */
+async function ensureMonth(key) {
+  if (!key || key === "all" || covered(key) || monthCache[key]) return;
+  monthCache[key] = { status: "loading", orders: [], supplies: [] };
+  safeRender(renderArchives);
+  try {
+    const from = monthStart(key).toISOString();
+    const to = monthStart(shiftMonth(key, 1)).toISOString();
+    const [orders, supplies] = await Promise.all([fetchOrdersOfMonth(key), fetchSuppliesBetween(from, to)]);
+    monthCache[key] = { status: "ok", orders, supplies };
+  } catch (err) {
+    monthCache[key] = { status: "error", orders: [], supplies: [], message: err?.message || "erreur réseau" };
+  }
+  renderAll();
+}
+
+/* Lignes et chiffres de la période affichée. */
+function archiveScope() {
+  const key = state.archMonth;
+  if (key !== "all") {
+    const { orders, buys } = monthRows(key);
+    return { orders, buys, figures: monthFigures(key) };
+  }
+  const seenO = new Set();
+  const orders = [...state.orders, ...Object.values(monthCache).flatMap((c) => c.orders)]
+    .filter((o) => isFinished(o) && !seenO.has(o._id) && seenO.add(o._id));
+  const seenS = new Set();
+  const buys = [...state.supplies, ...Object.values(monthCache).flatMap((c) => c.supplies)]
+    .filter((s) => !seenS.has(s._id) && seenS.add(s._id));
+  const figures = knownMonths().map(monthFigures).reduce((a, f) => {
+    ["gross", "cost", "supplies", "net", "delivered", "cancelled", "items", "buys"]
+      .forEach((k) => { a[k] = round2(num(a[k]) + num(f[k])); });
+    return a;
+  }, { key: "all", source: "live" });
+  return { orders, buys, figures };
+}
+
+function archiveStateText(key, f) {
+  const now = currentMonth();
+  const cache = monthCache[key];
+  if (key === "all") return `${plural(knownMonths().length, "mois", "mois")} d'activité · totaux de toutes les clôtures`;
+  if (cache?.status === "loading") return "Chargement du détail de ce mois…";
+  if (cache?.status === "error") return `Détail indisponible (${cache.message}) · totaux de la clôture affichés`;
+  if (key === now) return `Mois en cours · mis à jour en temps réel, clôture automatique le 1er ${monthLabel(shiftMonth(key, 1))}`;
+  if (key > now) return "Mois à venir · achats datés par avance";
+  const snap = state.archives[key];
+  if (snap) {
+    const closed = String(snap.closedAt || snap.updatedAt || "");
+    const fixed = String(snap.updatedAt || "");
+    return `Clôturé le ${fmtDate(closed)}${fixed && isoDay(fixed) !== isoDay(closed) ? ` · corrigé le ${fmtDate(fixed)}` : ""}`;
+  }
+  if (state.archiveBlocked) return "Clôture non enregistrée : déployez les règles Firestore (collection « archives »)";
+  return f.delivered || f.cancelled || f.buys ? "Clôture en cours d'enregistrement…" : "Aucune activité enregistrée ce mois-là";
+}
+
+function renderArchives() {
+  const now = currentMonth();
+  const months = knownMonths();
+  const key = state.archMonth;
+  if (key !== "all" && !months.includes(key)) {
+    months.push(key);
+    months.sort().reverse();
+  }
+  if (key !== "all" && !covered(key) && !monthCache[key]) queueMicrotask(() => ensureMonth(key));
+
+  /* Sélecteur de période + navigation mois par mois */
+  const sel = $("#archMonth");
+  const html = months.map((k) =>
+    `<option value="${k}">${monthLabel(k)}${k === now ? " · en cours" : ""}</option>`).join("") +
+    `<option value="all">Toutes les périodes</option>`;
+  if (sel.innerHTML !== html) sel.innerHTML = html;
+  sel.value = key;
+  const idx = months.indexOf(key);
+  $("#archPrev").disabled = key === "all" || idx >= months.length - 1;
+  $("#archNext").disabled = key === "all" || idx <= 0;
+
+  const { orders, buys, figures: f } = archiveScope();
+  $("#archTitle").textContent = key === "all" ? "Toutes les périodes" : `Archive · ${monthLabel(key)}`;
+  $("#archState").textContent = archiveStateText(key, f);
+  $("#archState").classList.toggle("warn-text",
+    key !== "all" && key < now && !state.archives[key] && state.archiveBlocked);
+
+  $("#archKpis").innerHTML = [
+    kpiCard({ icon: "bi-cash-coin", label: "Résultat net", value: money(Math.round(f.net)), tone: f.net < 0 ? "neg" : "" }),
+    kpiCard({ icon: "bi-truck", label: "Encaissé hors livraison", value: money(Math.round(f.gross)),
+      note: `${plural(num(f.delivered), "livraison")} · ${plural(num(f.items), "article")}` }),
+    kpiCard({ icon: "bi-bag-dash", label: "Achats matières", value: money(Math.round(f.supplies)), note: plural(num(f.buys), "achat") }),
+    kpiCard({ icon: "bi-x-octagon", label: "Annulations", value: money(f.cost), note: `${num(f.cancelled)} × ${CANCEL_COST} DT` })
+  ].join("");
+
+  /* Commandes soldées */
+  if (state.archFilter && !ARCH_STATUS.some((s) => s.key === state.archFilter)) state.archFilter = "";
+  $("#archChips").innerHTML = chipsHtml(ARCH_STATUS, orders, state.archFilter, "data-arch-chip");
+  const q = $("#archSearch").value.trim().toLowerCase();
+  const rows = orders
+    .filter((o) => (!state.archFilter || o.status === state.archFilter) && orderMatches(o, q))
+    .sort((a, b) => closedAtOf(b).localeCompare(closedAtOf(a)));
+
+  $("#archOrdersBody").innerHTML = rows.length
+    ? rows.map((o) => `
+      <tr class="${state.openArch === o._id ? "is-open" : ""}">
+        <td class="ref lead" data-label="Référence">${esc(o.ref || "—")}</td>
+        <td class="muted" data-label="Soldée le">${fmtDate(closedAtOf(o))}</td>
+        <td data-label="Client">
+          <div class="fw-bold">${esc(o.customer?.name || "—")}</div>
+          <div class="muted" style="font-size:.74rem">${esc(o.customer?.phone || "")}</div>
+        </td>
+        <td class="muted" data-label="Articles">${plural(qtyOf(o), "article")}</td>
+        <td class="num fw-bold" data-label="Encaissé">${isDelivered(o)
+          ? money(earned(o))
+          : `<span class="neg">−${money(CANCEL_COST)}</span>`}</td>
+        <td data-label="Statut">${pill(ORDER_STATUS, o.status)}</td>
+        <td class="acts">
+          <button class="icon-btn sm" type="button" data-open-arch="${esc(o._id)}"
+                  aria-label="Détails" aria-expanded="${state.openArch === o._id}">
+            <i class="bi bi-chevron-${state.openArch === o._id ? "up" : "down"}"></i>
+          </button>
+        </td>
+      </tr>
+      ${state.openArch === o._id ? orderDetail(o, { archived: true }) : ""}`).join("")
+    : orders.length
+      ? emptyRow(7, "bi-funnel", "Aucune commande soldée ne correspond à ce filtre.")
+      : emptyRow(7, "bi-archive", f.source === "archive"
+        ? "Le détail de ce mois n'est plus disponible ; ses totaux restent conservés dans la clôture."
+        : key === now
+          ? "Aucune commande livrée ou annulée ce mois-ci pour le moment."
+          : "Aucune commande soldée sur cette période.");
+
+  /* Achats de la période */
+  const lastUse = lastUseAt();
+  const sortedBuys = [...buys].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  $("#archBuysTotal").textContent =
+    `${plural(sortedBuys.length, "achat")} · ${money(Math.round(supplyCost(sortedBuys) * 100) / 100)}`;
+  $("#archSuppliesBody").innerHTML = sortedBuys.length
+    ? sortedBuys.map((s) => supplyRow(s, lastUse)).join("")
+    : emptyRow(8, "bi-receipt-cutoff", "Aucun achat sur cette période.");
+}
+
+$("#archMonth").addEventListener("change", (e) => openArchive(e.target.value || currentMonth()));
+$("#archPrev").addEventListener("click", () => {
+  const months = knownMonths();
+  const i = months.indexOf(state.archMonth);
+  if (i >= 0 && i < months.length - 1) openArchive(months[i + 1]);
+});
+$("#archNext").addEventListener("click", () => {
+  const months = knownMonths();
+  const i = months.indexOf(state.archMonth);
+  if (i > 0) openArchive(months[i - 1]);
+});
+$("#archSearch").addEventListener("input", renderArchives);
+$("#archChips").addEventListener("click", (e) => {
+  const c = e.target.closest("[data-arch-chip]");
+  if (!c) return;
+  state.archFilter = c.dataset.archChip;
+  renderArchives();
+});
+$("#archOrdersBody").addEventListener("click", (e) => {
+  const open = e.target.closest("[data-open-arch]");
+  if (!open) return;
+  state.openArch = state.openArch === open.dataset.openArch ? null : open.dataset.openArch;
+  renderArchives();
+});
+
+/* Export de la période : commandes soldées et achats, une ligne chacun. */
+$("#archExport").addEventListener("click", () => {
+  const { orders, buys } = archiveScope();
+  if (!orders.length && !buys.length) { toast("Rien à exporter sur cette période", "bi-info-circle"); return; }
+  const head = ["Type", "Date", "Référence / Désignation", "Client / Fournisseur", "Statut / Matière",
+    "Détail", "Encaissé", "Dépense"];
+  const rows = [
+    ...orders.map((o) => [
+      "Commande", fmtDateTime(closedAtOf(o)), o.ref, o.customer?.name, statusDef(ORDER_STATUS, o.status).label,
+      itemsOf(o).map((i) => `${i.name} x${i.qty}`).join(" | "),
+      isDelivered(o) ? earned(o) : 0, isCancelled(o) ? CANCEL_COST : 0
+    ]),
+    ...buys.map((s) => [
+      "Achat", fmtDate(s.createdAt), s.title, s.supplier, supplyKind(s.kind).label,
+      `${fmtQty(num(s.qty))} ${s.unit || ""} à ${num(s.price)} DT`, 0, num(s.total)
+    ])
+  ];
+  downloadCsv(`beteech-archive-${state.archMonth}.csv`, head, rows);
+  toast(`${plural(rows.length, "ligne")} exportée${rows.length > 1 ? "s" : ""}`, "bi-download");
+});
 
 /* ======================= 10 · AUTHENTIFICATION ======================= */
 const gate = $("#gate");
 const shell = $("#shell");
 const gateErr = $("#gateErr");
-
-$("#gateEmail").value = appConfig.adminEmail || "";
 
 $("#gateEye").addEventListener("click", () => {
   const f = $("#gatePass");
@@ -2085,6 +2626,13 @@ watchAuth((user) => {
     shell.classList.add("d-none");
     gate.classList.remove("d-none");
     state.orders = []; state.quotes = []; state.products = []; state.supplies = []; state.categories = [];
+    state.archives = {};
+    state.ready = { orders: false, supplies: false, archives: false };
+    state.edge = { orders: "", supplies: "" };
+    state.archiveBlocked = false;
+    monthCache = {};
+    stamped.clear();
+    clearTimeout(snapTimer);
   }
 }).catch((err) => {
   showError("Firebase inaccessible : " + (err?.message || "vérifiez votre connexion."));
