@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="assets/vendor/bootstrap/bootstrap.min.css">
 <link rel="stylesheet" href="assets/vendor/bootstrap-icons/bootstrap-icons.min.css">
 <link rel="stylesheet" href="assets/css/fonts.css">
-<link rel="stylesheet" href="assets/css/admin.css?v=23">
+<link rel="stylesheet" href="assets/css/admin.css?v=29">
 </head>
 <body>
 
@@ -128,6 +128,18 @@
 
       <!-- ================= VUE D'ENSEMBLE ================= -->
       <section class="view" id="view-overview">
+        <div class="today mb-4" id="today">
+          <div class="today-head">
+            <div class="min-w-0">
+              <div class="eyebrow" id="todayDate">—</div>
+              <h2 class="display-font" id="todayHello">Bonjour</h2>
+              <p class="muted mb-0" id="todaySub">—</p>
+            </div>
+            <div class="today-ring" id="todayRing" aria-hidden="true"></div>
+          </div>
+          <div class="todo-list" id="todoList" aria-live="polite"></div>
+        </div>
+
         <div class="kpi-grid mb-4" id="kpis"></div>
 
         <div class="row g-4">
@@ -305,6 +317,57 @@
           </div>
         </div>
 
+        <div class="panel mb-4 stock-history-panel" id="stockHistoryPanel">
+          <div class="panel-head">
+            <div class="head-title">
+              <h2><i class="bi bi-clock-history"></i> Historique mensuel du magasin</h2>
+              <span class="sub">100 % automatique : chaque mois est enregistré, puis clôturé tout seul dans la base.</span>
+            </div>
+            <div class="tools">
+              <span class="history-sync ok" id="stockHistorySync" role="status" aria-live="polite"></span>
+              <button class="btn-bt btn-ghost btn-sm-bt" type="button" id="historyExport" title="Télécharger le mois affiché (CSV)">
+                <i class="bi bi-download"></i> Exporter
+              </button>
+            </div>
+          </div>
+          <div class="stock-history-body">
+            <div class="month-nav">
+              <button class="icon-btn" type="button" id="historyPrev" aria-label="Mois précédent"><i class="bi bi-chevron-left"></i></button>
+              <div class="month-strip" id="stockHistoryMonths" role="tablist" aria-label="Choisir un mois"></div>
+              <button class="icon-btn" type="button" id="historyNext" aria-label="Mois suivant"><i class="bi bi-chevron-right"></i></button>
+              <button class="btn-bt btn-ghost btn-sm-bt" type="button" id="historyToday"><i class="bi bi-calendar-event"></i> Ce mois-ci</button>
+            </div>
+
+            <div class="history-head">
+              <h3 id="stockHistoryTitle"></h3>
+              <span class="sub" id="stockHistoryAt" aria-live="polite"></span>
+            </div>
+            <div class="kpi-grid mb-3" id="stockHistorySummary"></div>
+
+            <div class="history-insights">
+              <div class="insights-title"><i class="bi bi-stars"></i> Analyse du mois</div>
+              <ul id="stockHistoryInsights"></ul>
+            </div>
+
+            <div class="tbl-wrap">
+              <table class="adm-table wide">
+                <thead>
+                  <tr>
+                    <th>Matière</th><th class="num">Ouverture</th><th class="num">Entrées</th>
+                    <th class="num">Sorties</th><th class="num">Clôture</th><th class="num">Valeur</th>
+                    <th class="num">vs mois préc.</th><th>État</th>
+                  </tr>
+                </thead>
+                <tbody id="stockHistoryBody"></tbody>
+              </table>
+            </div>
+            <p class="muted small mt-3 mb-0">
+              <i class="bi bi-info-circle"></i>
+              Rien à faire de votre côté : le mois en cours se met à jour à chaque achat ou commande, et se fige automatiquement le 1<sup>er</sup> du mois suivant. Les mois antérieurs au suivi sont reconstitués depuis vos achats et commandes datés.
+            </p>
+          </div>
+        </div>
+
         <div class="panel">
           <div class="panel-head">
             <div class="head-title">
@@ -436,6 +499,16 @@
 
     </div>
   </main>
+
+  <!-- ------------- Barre d'onglets (téléphone, tablette) ------------- -->
+  <nav class="tab-bar" id="tabBar" aria-label="Navigation rapide">
+    <i class="tab-ink" aria-hidden="true"></i>
+    <button type="button" data-view="overview" class="active"><i class="bi bi-grid-1x2"></i><span>Accueil</span></button>
+    <button type="button" data-view="orders"><i class="bi bi-bag-check"></i><span>Commandes</span><b class="tab-badge" id="tabOrders" hidden></b></button>
+    <button type="button" class="tab-fab" id="fabBtn" aria-label="Créer" aria-haspopup="dialog" aria-expanded="false"><i class="bi bi-plus-lg"></i></button>
+    <button type="button" data-view="stock"><i class="bi bi-boxes"></i><span>Stock</span><b class="tab-badge warn" id="tabStock" hidden>!</b></button>
+    <button type="button" id="moreBtn" aria-haspopup="dialog" aria-expanded="false"><i class="bi bi-grid-3x3-gap"></i><span>Plus</span><b class="tab-badge" id="tabMore" hidden></b></button>
+  </nav>
 </div>
 
 <!-- =================== MODALE COMMANDE =================== -->
@@ -443,92 +516,126 @@
   <div class="modal-dialog modal-lg modal-dialog-centered modal-fullscreen-sm-down">
     <div class="modal-content">
       <div class="panel-head">
-        <div>
+        <div class="min-w-0">
           <div class="eyebrow">Saisie atelier</div>
           <h2 class="display-font fs-5 mb-0 mt-1" id="orderModalTitle">Nouvelle commande</h2>
         </div>
         <button class="icon-btn ms-auto" type="button" data-bs-dismiss="modal" aria-label="Fermer"><i class="bi bi-x-lg"></i></button>
+        <nav class="f-steps" id="oSteps" aria-label="Étapes de la saisie">
+          <button type="button" data-jump="oSecClient"><i class="bi bi-person"></i><span>Client</span></button>
+          <button type="button" data-jump="oSecItems"><i class="bi bi-basket"></i><span>Articles</span></button>
+          <button type="button" data-jump="oSecPay"><i class="bi bi-cash-coin"></i><span>Paiement</span></button>
+        </nav>
       </div>
 
       <div class="panel-body">
-        <form id="orderForm" class="row g-3" novalidate>
-          <div class="col-12 col-sm-6">
-            <label class="lbl-bt" for="oName">Nom du client *</label>
-            <input class="field-bt" type="text" id="oName" placeholder="Amine Ben Salah" required>
-            <small class="err-bt" data-oerr="name"></small>
-          </div>
-          <div class="col-12 col-sm-6">
-            <label class="lbl-bt" for="oPhone">Téléphone *</label>
-            <input class="field-bt" type="tel" id="oPhone" placeholder="22 345 678" required>
-            <small class="err-bt" data-oerr="phone"></small>
-          </div>
-          <div class="col-12">
-            <label class="lbl-bt" for="oAddr">Adresse de livraison *</label>
-            <input class="field-bt" type="text" id="oAddr" placeholder="12 rue de Carthage, Tunis" required>
-            <small class="err-bt" data-oerr="addr"></small>
-          </div>
+        <div class="draft-note" id="oDraftNote" hidden>
+          <i class="bi bi-cloud-arrow-down"></i>
+          <span>Brouillon restauré : reprenez là où vous en étiez.</span>
+          <button type="button" class="link-btn" id="oDraftClear">Repartir de zéro</button>
+        </div>
 
-          <div class="col-12">
-            <label class="lbl-bt">Articles de la commande *</label>
-            <div class="row g-2 align-items-end">
-              <div class="col-12 col-sm-6">
-                <input class="field-bt" type="text" id="oItem" list="oCatalog" autocomplete="off"
-                       placeholder="Nom de l'article (ex. Lampe cœur gravée)" aria-label="Nom de l'article">
-                <datalist id="oCatalog"></datalist>
-              </div>
-              <div class="col-12 col-sm-6">
-                <select class="field-bt" id="oSocle" aria-label="Finition du socle"></select>
-              </div>
-              <div class="col-5 col-sm-5">
-                <input class="field-bt" type="number" id="oPrice" min="0" step="0.5" inputmode="decimal"
-                       placeholder="Prix (DT)" aria-label="Prix unitaire (DT)">
-              </div>
-              <div class="col-4 col-sm-4">
-                <input class="field-bt" type="number" id="oQty" min="1" max="99" value="1" inputmode="numeric"
-                       placeholder="Qté" aria-label="Quantité">
-              </div>
-              <div class="col-3 col-sm-3">
-                <button class="btn-bt w-100" type="button" id="oAddLine"><i class="bi bi-plus-lg"></i> <span class="d-none d-sm-inline">Ajouter</span></button>
+        <form id="orderForm" novalidate autocomplete="off">
+          <!-- 1 · Client -->
+          <section class="f-sec" id="oSecClient">
+            <header class="f-sec-head">
+              <span class="f-num">1</span><h3>Client</h3>
+              <button type="button" class="chip-btn ms-auto" id="oPasteBtn"><i class="bi bi-magic"></i> Coller un message</button>
+            </header>
+            <div class="smart-paste" id="oPasteBox" hidden>
+              <textarea class="field-bt" id="oPaste" rows="3" aria-label="Message du client"
+                        placeholder="Collez ici le message du client (Messenger, WhatsApp…) : nom, téléphone et adresse sont reconnus tout seuls."></textarea>
+              <div class="d-flex gap-2 mt-2">
+                <button type="button" class="btn-bt btn-sm-bt" id="oPasteApply"><i class="bi bi-stars"></i> Remplir la fiche</button>
+                <button type="button" class="btn-bt btn-ghost btn-sm-bt" id="oPasteCancel">Fermer</button>
               </div>
             </div>
-            <small class="muted">Choisissez un article du catalogue pour remplir le prix, ou tapez librement le vôtre.</small>
+            <div class="row g-3">
+              <div class="col-12 col-sm-6 suggest-host">
+                <label class="lbl-bt" for="oName">Nom du client *</label>
+                <input class="field-bt" type="text" id="oName" placeholder="Amine Ben Salah" autocomplete="off" enterkeyhint="next" required
+                       aria-autocomplete="list" aria-controls="oSuggest">
+                <div class="suggest" id="oSuggest" role="listbox" aria-label="Clients déjà servis" hidden></div>
+                <small class="err-bt" data-oerr="name"></small>
+              </div>
+              <div class="col-12 col-sm-6">
+                <label class="lbl-bt" for="oPhone">Téléphone *</label>
+                <input class="field-bt" type="tel" id="oPhone" inputmode="tel" placeholder="22 345 678" autocomplete="off" enterkeyhint="next" required>
+                <small class="err-bt" data-oerr="phone"></small>
+              </div>
+              <div class="col-12" id="oKnownBox" hidden><div class="known" id="oKnown" role="status"></div></div>
+              <div class="col-12">
+                <label class="lbl-bt" for="oAddr">Adresse de livraison *</label>
+                <textarea class="field-bt" id="oAddr" rows="2" placeholder="12 rue de Carthage, Tunis" required></textarea>
+                <small class="err-bt" data-oerr="addr"></small>
+              </div>
+            </div>
+          </section>
+
+          <!-- 2 · Articles -->
+          <section class="f-sec" id="oSecItems">
+            <header class="f-sec-head">
+              <span class="f-num">2</span><h3>Articles</h3>
+              <span class="f-meta ms-auto" id="oCount"></span>
+            </header>
+            <div class="search-bt mb-2">
+              <i class="bi bi-search"></i>
+              <input type="search" id="oFind" placeholder="Chercher dans le catalogue…" aria-label="Chercher un article du catalogue" enterkeyhint="search">
+            </div>
+            <div class="pick-strip" id="oPicker" role="list" aria-label="Catalogue : touchez un article pour l'ajouter"></div>
+            <div class="o-lines" id="oLines"></div>
+            <button type="button" class="add-free" id="oCustom"><i class="bi bi-plus-circle-dotted"></i> Article hors catalogue</button>
             <small class="err-bt" data-oerr="items"></small>
-            <div id="oLines" class="mt-2"></div>
-          </div>
+          </section>
 
-          <div class="col-12 col-sm-6">
-            <label class="lbl-bt" for="oAmount">Prix des articles, hors livraison (DT)</label>
-            <input class="field-bt" type="number" id="oAmount" min="0" step="0.5" inputmode="decimal" placeholder="Calculé automatiquement">
-            <small class="muted">Corrigez pour une remise ou un prix négocié.</small>
-            <small class="err-bt" data-oerr="amount"></small>
-          </div>
-          <div class="col-12 col-sm-6">
-            <label class="lbl-bt" for="oShipping">Prix de la livraison (DT)</label>
-            <input class="field-bt" type="number" id="oShipping" min="0" step="0.5" inputmode="decimal" placeholder="Calculé automatiquement">
-            <small class="muted">Offerte au-delà de 150 DT, sinon 7 DT. Modifiable.</small>
-          </div>
-
-          <div class="col-12">
-            <div class="total-strip d-flex justify-content-between align-items-center" id="oTotal">
-              <span>Total à encaisser</span><strong>—</strong>
+          <!-- 3 · Paiement & suivi -->
+          <section class="f-sec" id="oSecPay">
+            <header class="f-sec-head"><span class="f-num">3</span><h3>Paiement &amp; suivi</h3></header>
+            <span class="lbl-bt" id="oStatusLbl">Statut de la commande</span>
+            <div class="st-chips" id="oStatusChips" role="radiogroup" aria-labelledby="oStatusLbl"></div>
+            <select id="oStatus" hidden aria-hidden="true" tabindex="-1"></select>
+            <div class="row g-3 mt-1">
+              <div class="col-12 col-sm-6">
+                <label class="lbl-bt" for="oDate">Date de la commande</label>
+                <input class="field-bt" type="date" id="oDate">
+                <small class="muted" id="oDateHint"></small>
+              </div>
+              <div class="col-12 col-sm-6">
+                <label class="lbl-bt" for="oShipping">Livraison (DT)</label>
+                <div class="ship-row">
+                  <input class="field-bt" type="number" id="oShipping" min="0" step="0.5" inputmode="decimal" placeholder="Auto">
+                  <div class="mini-chips" id="oShipChips" role="group" aria-label="Livraison rapide">
+                    <button type="button" data-ship="auto">Auto</button>
+                    <button type="button" data-ship="0">Offerte</button>
+                    <button type="button" data-ship="7">7 DT</button>
+                  </div>
+                </div>
+                <small class="muted" id="oShipHint">Offerte dès 150 DT, sinon 7 DT.</small>
+              </div>
+              <div class="col-12">
+                <button type="button" class="link-btn" id="oDealBtn" aria-expanded="false" aria-controls="oDealBox"><i class="bi bi-percent"></i> Remise ou prix négocié</button>
+                <div class="deal-box" id="oDealBox" hidden>
+                  <label class="lbl-bt" for="oAmount">Prix des articles, hors livraison (DT)</label>
+                  <div class="ship-row">
+                    <input class="field-bt" type="number" id="oAmount" min="0" step="0.5" inputmode="decimal" placeholder="Calculé automatiquement">
+                    <div class="mini-chips" id="oDealChips" role="group" aria-label="Remise rapide">
+                      <button type="button" data-deal="5">−5 %</button>
+                      <button type="button" data-deal="10">−10 %</button>
+                      <button type="button" data-deal="reset">Prix normal</button>
+                    </div>
+                  </div>
+                  <small class="err-bt" data-oerr="amount"></small>
+                </div>
+              </div>
             </div>
-          </div>
-
-          <div class="col-12 col-sm-6">
-            <label class="lbl-bt" for="oStatus">Statut de la commande</label>
-            <select class="field-bt" id="oStatus"></select>
-          </div>
-          <div class="col-12 col-sm-6">
-            <label class="lbl-bt" for="oDate">Date de la commande</label>
-            <input class="field-bt" type="date" id="oDate">
-            <small class="muted" id="oDateHint">Pour une vente déjà livrée, cette date fixe aussi son mois comptable.</small>
-          </div>
-
-          <div class="col-12 form-actions">
-            <button class="btn-bt flex-grow-1" type="submit" id="orderSave"><i class="bi bi-check2"></i> Enregistrer la commande</button>
-            <button class="btn-bt btn-ghost" type="button" data-bs-dismiss="modal">Annuler</button>
-          </div>
+          </section>
         </form>
+      </div>
+
+      <div class="o-foot">
+        <div class="o-sum" id="oTotal" aria-live="polite"><small>Total à encaisser</small><strong>0 DT</strong><span id="oTotalSub"></span></div>
+        <button class="btn-bt btn-ghost d-none d-sm-inline-flex" type="button" data-bs-dismiss="modal">Annuler</button>
+        <button class="btn-bt o-save" type="submit" form="orderForm" id="orderSave"><i class="bi bi-check2"></i> <span>Enregistrer</span></button>
       </div>
     </div>
   </div>
@@ -723,118 +830,147 @@
   <div class="modal-dialog modal-lg modal-dialog-centered modal-fullscreen-sm-down">
     <div class="modal-content">
       <div class="panel-head">
-        <div>
+        <div class="min-w-0">
           <div class="eyebrow">Fiche produit</div>
-          <h2 class="display-font fs-5 mb-0 mt-1" id="prodTitle">Nouveau produit</h2>
+          <h2 class="display-font fs-5 mb-0 mt-1 text-truncate" id="prodTitle">Nouveau produit</h2>
         </div>
         <button class="icon-btn ms-auto" type="button" data-bs-dismiss="modal" aria-label="Fermer"><i class="bi bi-x-lg"></i></button>
+        <nav class="f-steps" id="pSteps" aria-label="Sections de la fiche">
+          <button type="button" data-jump="pSecMain"><i class="bi bi-card-text"></i><span>L'essentiel</span></button>
+          <button type="button" data-jump="pSecLook"><i class="bi bi-images"></i><span>Visuel</span></button>
+          <button type="button" data-jump="pSecText"><i class="bi bi-text-paragraph"></i><span>Texte</span></button>
+        </nav>
       </div>
 
       <div class="panel-body">
-        <form id="prodForm" class="row g-3" novalidate>
-          <div class="col-12 col-sm-6">
-            <label class="lbl-bt" for="pId">Référence *</label>
-            <input class="field-bt" type="text" id="pId" placeholder="bt-16" required>
-            <small class="err-bt" data-perr="id"></small>
-          </div>
-          <div class="col-12 col-sm-6">
-            <label class="lbl-bt" for="pName">Nom du produit *</label>
-            <input class="field-bt" type="text" id="pName" placeholder="Cœur Infini" required>
-            <small class="err-bt" data-perr="name"></small>
-          </div>
+        <!-- Aperçu en direct : la carte telle que la boutique l'affichera -->
+        <div class="p-preview" id="pPreview" aria-live="polite"></div>
 
-          <div class="col-12 col-sm-6">
-            <label class="lbl-bt" for="pCat">Univers</label>
-            <select class="field-bt" id="pCat"></select>
-          </div>
-          <div class="col-12 col-sm-6" id="pShapeBox">
-            <label class="lbl-bt" for="pShape">Motif gravé</label>
-            <select class="field-bt" id="pShape"></select>
-          </div>
-          <div class="col-12 col-sm-6" id="pKindHint" hidden>
-            <span class="lbl-bt">Visuel</span>
-            <div class="kind-hint"><i class="bi bi-box-seam" id="pKindIcon"></i><span>Article sans socle : l'icône de l'univers sert de visuel tant qu'aucune photo n'est ajoutée.</span></div>
-          </div>
+        <form id="prodForm" novalidate autocomplete="off">
+          <!-- 1 · L'essentiel -->
+          <section class="f-sec" id="pSecMain">
+            <header class="f-sec-head"><span class="f-num">1</span><h3>L'essentiel</h3></header>
+            <div class="row g-3">
+              <div class="col-12">
+                <label class="lbl-bt" for="pName">Nom du produit *</label>
+                <input class="field-bt" type="text" id="pName" placeholder="Cœur Infini" enterkeyhint="next" required>
+                <small class="err-bt" data-perr="name"></small>
+              </div>
+              <div class="col-12 col-sm-6">
+                <label class="lbl-bt" for="pCat">Univers</label>
+                <select class="field-bt" id="pCat"></select>
+              </div>
+              <div class="col-12 col-sm-6">
+                <label class="lbl-bt" for="pId">Référence *</label>
+                <input class="field-bt" type="text" id="pId" placeholder="bt-16" autocapitalize="off" spellcheck="false" required>
+                <small class="err-bt" data-perr="id"></small>
+                <small class="muted d-block" id="pIdHint"></small>
+              </div>
+              <div class="col-6">
+                <label class="lbl-bt" for="pPrice">Prix (DT) *</label>
+                <input class="field-bt" type="number" id="pPrice" min="0" step="1" inputmode="numeric" required>
+                <small class="err-bt" data-perr="price"></small>
+                <button type="button" class="link-btn" id="pPriceHint" hidden></button>
+              </div>
+              <div class="col-6">
+                <label class="lbl-bt" for="pOld">Prix barré</label>
+                <input class="field-bt" type="number" id="pOld" min="0" step="1" inputmode="numeric" placeholder="Facultatif">
+                <small class="muted d-block" id="pOldHint"></small>
+              </div>
+            </div>
+          </section>
 
-          <div class="col-6 col-sm-3">
-            <label class="lbl-bt" for="pPrice">Prix (DT) *</label>
-            <input class="field-bt" type="number" id="pPrice" min="0" step="1" inputmode="numeric" required>
-            <small class="err-bt" data-perr="price"></small>
-          </div>
-          <div class="col-6 col-sm-3">
-            <label class="lbl-bt" for="pOld">Prix barré</label>
-            <input class="field-bt" type="number" id="pOld" min="0" step="1" inputmode="numeric">
-          </div>
-          <div class="col-6 col-sm-3">
-            <label class="lbl-bt" for="pRating">Note /5</label>
-            <input class="field-bt" type="number" id="pRating" min="1" max="5" step="1" inputmode="numeric">
-          </div>
-          <div class="col-6 col-sm-3">
-            <label class="lbl-bt" for="pBadge">Badge</label>
-            <input class="field-bt" type="text" id="pBadge" placeholder="Best-seller">
-          </div>
-
-          <div class="col-12">
-            <label class="lbl-bt" for="pAr">Nom en arabe</label>
-            <input class="field-bt ar" type="text" id="pAr" dir="rtl" placeholder="قلب لا نهائي">
-          </div>
-
-          <div class="col-12">
-            <label class="lbl-bt" for="pBlurb">Description *</label>
-            <textarea class="field-bt" id="pBlurb" rows="4" placeholder="Décrivez la pièce, la gravure, l'usage…" required></textarea>
-            <small class="err-bt" data-perr="blurb"></small>
-          </div>
-
-          <div class="col-12">
-            <label class="lbl-bt">Photos du produit</label>
+          <!-- 2 · Visuel -->
+          <section class="f-sec" id="pSecLook">
+            <header class="f-sec-head"><span class="f-num">2</span><h3>Visuel</h3><span class="f-meta ms-auto" id="pShotCount"></span></header>
             <div class="shot-drop">
               <input type="file" id="pImages" accept="image/*" multiple hidden>
               <button class="btn-bt btn-ghost btn-sm-bt" type="button" id="pPick">
                 <i class="bi bi-images"></i> Ajouter des photos
               </button>
               <small class="muted d-block mt-2">
-                Sélectionnez plusieurs photos d'un coup (Ctrl ou Maj + clic), glissez-les ici,
-                ou cliquez à nouveau pour en ajouter — jusqu'à 12. La première sert de vignette ;
-                la flèche ← change l'ordre. Sans photo, la boutique dessine la lampe.
+                Choisissez plusieurs photos d'un coup ou glissez-les ici — jusqu'à 12.
+                La première sert de vignette ; la flèche ← change l'ordre. Sans photo, la boutique dessine la lampe.
               </small>
               <div class="shot-strip" id="pImgList"></div>
               <small class="err-bt" data-perr="images"></small>
             </div>
-          </div>
+            <div class="mt-3" id="pShapeBox">
+              <span class="lbl-bt" id="pShapeLbl">Motif gravé · utilisé tant qu'il n'y a pas de photo</span>
+              <div class="shape-grid" id="pShapes" role="radiogroup" aria-labelledby="pShapeLbl"></div>
+              <select id="pShape" hidden aria-hidden="true" tabindex="-1"></select>
+            </div>
+            <div class="mt-3" id="pKindHint" hidden>
+              <span class="lbl-bt">Visuel</span>
+              <div class="kind-hint"><i class="bi bi-box-seam" id="pKindIcon"></i><span>Article sans socle : l'icône de l'univers sert de visuel tant qu'aucune photo n'est ajoutée.</span></div>
+            </div>
+          </section>
 
-          <div class="col-12">
-            <div class="promo-box">
-              <label class="d-flex align-items-center gap-2 small fw-bold mb-0">
-                <input class="form-check-input mt-0" type="checkbox" id="pPromo">
-                <i class="bi bi-tags"></i> Mettre en promo — la lampe apparaît dans le panneau « Promos » du site
-              </label>
-              <div class="row g-2 mt-2" id="pPromoRow" hidden>
-                <div class="col-6 col-sm-4">
-                  <label class="lbl-bt" for="pPromoPrice">Prix promo (DT)</label>
-                  <input class="field-bt" type="number" id="pPromoPrice" min="0" step="1" inputmode="numeric" placeholder="−20% auto">
-                  <small class="err-bt" data-perr="promoPrice"></small>
+          <!-- 3 · Texte & mise en avant -->
+          <section class="f-sec" id="pSecText">
+            <header class="f-sec-head"><span class="f-num">3</span><h3>Texte &amp; mise en avant</h3></header>
+            <div class="row g-3">
+              <div class="col-12">
+                <label class="lbl-bt d-flex align-items-center" for="pBlurb">Description * <span class="ms-auto blurb-count" id="pBlurbCount"></span></label>
+                <div class="txt-tools" role="toolbar" aria-label="Mise en forme">
+                  <button type="button" data-fmt="**" aria-label="Gras" title="Gras"><i class="bi bi-type-bold"></i></button>
+                  <button type="button" data-fmt="*" aria-label="Italique" title="Italique"><i class="bi bi-type-italic"></i></button>
+                  <button type="button" class="chip-btn ms-auto" id="pSuggest"><i class="bi bi-magic"></i> Suggérer un texte</button>
                 </div>
-                <div class="col-6 col-sm-8">
-                  <label class="lbl-bt" for="pPromoLabel">Étiquette affichée</label>
-                  <input class="field-bt" type="text" id="pPromoLabel" placeholder="Offre du mois">
+                <textarea class="field-bt" id="pBlurb" rows="5" placeholder="Décrivez la pièce, la gravure, l'usage…" required></textarea>
+                <small class="err-bt" data-perr="blurb"></small>
+              </div>
+              <div class="col-12">
+                <label class="lbl-bt" for="pAr">Nom en arabe</label>
+                <input class="field-bt ar" type="text" id="pAr" dir="rtl" placeholder="قلب لا نهائي">
+              </div>
+              <div class="col-12">
+                <label class="lbl-bt" for="pBadge">Badge</label>
+                <div class="badge-chips" id="pBadgeChips" role="group" aria-label="Badges suggérés"></div>
+                <input class="field-bt mt-2" type="text" id="pBadge" placeholder="… ou votre propre badge">
+              </div>
+              <div class="col-12">
+                <span class="lbl-bt" id="pRatingLbl">Note atelier</span>
+                <div class="stars-pick" id="pStars" role="radiogroup" aria-labelledby="pRatingLbl"></div>
+                <input type="number" id="pRating" min="1" max="5" step="1" hidden>
+              </div>
+
+              <div class="col-12">
+                <div class="promo-box">
+                  <label class="switch-row mb-0">
+                    <input class="form-check-input" type="checkbox" role="switch" id="pPromo">
+                    <span><b><i class="bi bi-tags"></i> Mettre en promo</b><small>La lampe rejoint le panneau « Promos » du site.</small></span>
+                  </label>
+                  <div class="row g-2 mt-2" id="pPromoRow" hidden>
+                    <div class="col-6 col-sm-4">
+                      <label class="lbl-bt" for="pPromoPrice">Prix promo (DT)</label>
+                      <input class="field-bt" type="number" id="pPromoPrice" min="0" step="1" inputmode="numeric" placeholder="−20% auto">
+                      <small class="err-bt" data-perr="promoPrice"></small>
+                    </div>
+                    <div class="col-6 col-sm-8">
+                      <label class="lbl-bt" for="pPromoLabel">Étiquette affichée</label>
+                      <input class="field-bt" type="text" id="pPromoLabel" placeholder="Offre du mois">
+                    </div>
+                    <div class="col-12"><small class="promo-live" id="pPromoLive"></small></div>
+                  </div>
                 </div>
               </div>
+
+              <div class="col-12">
+                <label class="switch-row">
+                  <input class="form-check-input" type="checkbox" role="switch" id="pActive" checked>
+                  <span><b>Visible sur la boutique</b><small>Décochez pour préparer la fiche en coulisses.</small></span>
+                </label>
+              </div>
             </div>
-          </div>
-
-          <div class="col-12">
-            <label class="d-flex align-items-center gap-2 small fw-bold">
-              <input class="form-check-input mt-0" type="checkbox" id="pActive" checked>
-              Visible sur la boutique
-            </label>
-          </div>
-
-          <div class="col-12 form-actions">
-            <button class="btn-bt flex-grow-1" type="submit" id="prodSave"><i class="bi bi-check2"></i> Enregistrer</button>
-            <button class="btn-bt btn-ghost" type="button" data-bs-dismiss="modal">Annuler</button>
-            <button class="btn-bt btn-danger-soft d-none" type="button" id="prodDelete"><i class="bi bi-trash3"></i> Supprimer</button>
-          </div>
+          </section>
         </form>
+      </div>
+
+      <div class="o-foot">
+        <div class="o-sum"><small>Prix en boutique</small><strong id="pFootPrice">—</strong><span id="pFootSub"></span></div>
+        <button class="btn-bt btn-danger-soft d-none" type="button" id="prodDelete" aria-label="Supprimer la fiche" title="Supprimer la fiche"><i class="bi bi-trash3"></i></button>
+        <button class="btn-bt o-save" type="submit" form="prodForm" id="prodSave"><i class="bi bi-check2"></i> <span>Enregistrer</span></button>
       </div>
     </div>
   </div>
@@ -843,9 +979,10 @@
 <div class="toast-container position-fixed bottom-0 end-0 p-3" id="toasts" style="z-index:1090"></div>
 
 <script src="assets/vendor/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="assets/js/data.js?v=21"></script>
-<script src="assets/js/firebase-config.js?v=21"></script>
-<script src="assets/js/firebase-api.js?v=21"></script>
-<script src="assets/js/admin.js?v=24"></script>
+<script src="assets/js/data.js?v=23"></script>
+<script src="assets/js/firebase-config.js?v=22"></script>
+<script src="assets/js/firebase-api.js?v=22"></script>
+<script src="assets/js/admin.js?v=29"></script>
+<script src="assets/js/admin-plus.js?v=2"></script>
 </body>
 </html>

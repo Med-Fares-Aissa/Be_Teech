@@ -1810,6 +1810,9 @@ img, svg, canvas, video { max-width: 100%; }
   .feature-row .ico { width: 46px; height: 46px; flex: 0 0 46px; border-radius: 15px; }
   .room-card { width: 82vw; }
   .co-head, .co-steps, .co-body { padding-inline: 1.1rem; }
+  /* Les deux étapes restent sur une ligne, comme une barre de progression. */
+  .co-steps { flex-wrap: nowrap; gap: .4rem; }
+  .co-step { gap: .4rem; padding-right: .7rem; letter-spacing: .04em; min-width: 0; }
 
   /* viewport-fit=cover : on garde la barre et le pied hors de l'encoche */
   .bt-nav > .container-xxl {

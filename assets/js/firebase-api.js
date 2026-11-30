@@ -328,11 +328,31 @@ async function watchStock(onData, onError) {
   );
 }
 
+/* Un relevé de stock mensuel figé, identifié par son mois civil. */
+async function saveStockHistory(month, data) {
+  const { db, fs } = await boot();
+  await fs.setDoc(fs.doc(db, COL.stockHistory, String(month)), {
+    ...data,
+    month: String(month),
+    updatedAt: new Date().toISOString()
+  });
+}
+
+async function watchStockHistory(onData, onError) {
+  const { db, fs } = await boot();
+  return fs.onSnapshot(
+    fs.collection(db, COL.stockHistory),
+    (snap) => onData(snap.docs.map((d) => ({ month: d.id, ...d.data() }))),
+    (err) => onError?.(err)
+  );
+}
+
 window.BT_API = {
   boot, bootAuth, signIn, signOutAdmin, watchAuth, authMessage,
   addOrder, addQuote, addSupply, patchDoc, watchCol, watchProducts,
   setStatus, patchMany, removeDoc, saveProduct, saveProducts, saveCategory, watchCategories,
   saveProductImage, getProductImages, removeProductImages, publishStock, watchStock,
-  saveArchive, watchArchives, fetchOrdersOfMonth, fetchSuppliesBetween, COL
+  saveArchive, watchArchives, fetchOrdersOfMonth, fetchSuppliesBetween,
+  saveStockHistory, watchStockHistory, COL
 };
 })();

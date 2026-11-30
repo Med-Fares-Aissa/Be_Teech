@@ -18,7 +18,8 @@ const {
   watchCol, watchProducts, watchCategories, addOrder, addSupply, patchDoc, patchMany,
   setStatus, removeDoc, saveProduct, saveProducts, saveCategory,
   saveProductImage, getProductImages, removeProductImages, publishStock,
-  saveArchive, watchArchives, fetchOrdersOfMonth, fetchSuppliesBetween
+  saveArchive, watchArchives, fetchOrdersOfMonth, fetchSuppliesBetween,
+  saveStockHistory, watchStockHistory
 } = window.BT_API;
 
 /* ========================== 01 · UTILITAIRES ========================= */
@@ -38,6 +39,24 @@ const fmtDate = (iso) => {
 const fmtDateTime = (iso) => {
   const d = new Date(iso);
   return isNaN(d) ? "—" : d.toLocaleString("fr-FR", { day: "2-digit", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
+};
+/* « il y a 2 h », « hier », puis la date : plus parlant sur une carte. */
+const ago = (iso) => {
+  const d = new Date(iso);
+  if (isNaN(d)) return "—";
+  const min = Math.round((Date.now() - d) / 60000);
+  if (min < 1) return "à l'instant";
+  if (min < 60) return `il y a ${min} min`;
+  if (min < 60 * 24 && new Date().getDate() === d.getDate()) return `il y a ${Math.round(min / 60)} h`;
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
+  if (days === 1) return `hier, ${d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}`;
+  if (days < 7) return d.toLocaleDateString("fr-FR", { weekday: "long" });
+  return fmtDate(iso);
+};
+/* Numéro tunisien → format international (wa.me, tel:). */
+const intlPhone = (p) => {
+  const d = String(p || "").replace(/\D/g, "").replace(/^00/, "");
+  return d.length === 8 ? `216${d}` : d;
 };
 const monthKey = (iso) => {
   const d = new Date(iso);
@@ -130,7 +149,7 @@ $$("#themeBtn, #gateTheme").forEach((b) => b.addEventListener("click", () => {
 const WINDOW = 500;
 
 const state = {
-  orders: [], quotes: [], products: [], supplies: [], categories: [],
+  orders: [], quotes: [], products: [], supplies: [], categories: [], stockHistory: [],
   archives: {},                       // "AAAA-MM" → clôture enregistrée
   ready: { orders: false, supplies: false, archives: false },
   /* Mois le plus ancien chargé PARTIELLEMENT par la fenêtre temps réel
@@ -392,8 +411,13 @@ async function subscribeAll() {
         setLive(true);
         renderAll();
         backfillLifecycle();
+        dispatchEvent(new CustomEvent("bt:admin-orders", { detail: rows }));
       }, streamFail("commandes"), { max: WINDOW }),
-      watchCol(COL.quotes, (rows) => { state.quotes = rows; renderAll(); }, streamFail("devis")),
+      watchCol(COL.quotes, (rows) => {
+        state.quotes = rows;
+        renderAll();
+        dispatchEvent(new CustomEvent("bt:admin-quotes", { detail: rows }));
+      }, streamFail("devis")),
       watchProducts((rows) => {
         state.products = rows.filter((r) => r.id).sort((a, b) => String(a.id).localeCompare(String(b.id)));
         renderAll();
@@ -421,6 +445,14 @@ async function subscribeAll() {
         state.archiveBlocked = err?.code === "permission-denied";
         if (!state.archiveBlocked) console.warn("Flux archives :", err);
         renderAll();
+      }),
+      watchStockHistory((rows) => {
+        state.stockHistory = rows;
+        state.ready.stockHistory = true;
+        renderAll();
+      }, (err) => {
+        console.warn("Flux historique du stock :", err);
+        toast("Historique du stock indisponible : " + (err?.message || "vérifiez les règles Firestore."), "bi-exclamation-triangle");
       })
     ]);
     setLive(true);
@@ -451,9 +483,26 @@ function renderAll() {
   $("#navStock").textContent    = stock.length;
   $("#navStock").classList.toggle("alert", stock.some((r) => r.state !== "ok"));
 
-  [renderOverview, renderOrders, renderQuotes, renderProducts, renderCategories,
-    renderStock, renderRevenue, renderArchives].forEach(safeRender);
+  /* Pastilles de la barre d'onglets mobile : ce qui attend l'atelier. */
+  const badge = (sel, n, text = String(n)) => {
+    const el = $(sel);
+    if (!el) return;
+    el.hidden = !n;
+    if (el.textContent !== text) {
+      el.textContent = text;
+      el.classList.remove("ping"); void el.offsetWidth; el.classList.add("ping");
+    }
+  };
+  badge("#tabOrders", state.orders.filter(isActive).length);
+  const worst = stock.some((r) => r.state === "out") ? "out" : stock.some((r) => r.state === "low") ? "low" : "";
+  badge("#tabStock", worst ? 1 : 0, "!");
+  $("#tabStock")?.classList.toggle("bad", worst === "out");
+  badge("#tabMore", state.quotes.filter((q) => q.status === "nouveau").length);
+
+  [renderToday, renderOverview, renderOrders, renderQuotes, renderProducts, renderCategories,
+    renderStock, renderRevenue, renderArchives, refreshOpenForms].forEach(safeRender);
   scheduleArchiveSync();
+  scheduleStockHistorySync();
 }
 
 $("#refreshBtn").addEventListener("click", async () => {
@@ -481,14 +530,24 @@ function goTo(view) {
   state.view = view;
   $$(".view").forEach((s) => (s.hidden = s.id !== `view-${view}`));
   $$("#admNav button").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+  /* Barre d'onglets mobile : une vue absente des onglets allume « Plus ». */
+  $$("#tabBar [data-view]").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+  $("#moreBtn")?.classList.toggle("active", !$(`#tabBar [data-view="${view}"]`));
   $("#viewTitle").textContent = VIEWS[view][0];
   $("#viewSub").textContent = VIEWS[view][1];
   document.body.classList.remove("nav-open");
   $(".adm-body").scrollTo?.({ top: 0 });
   scrollTo({ top: 0, behavior: "smooth" });
+  dispatchEvent(new CustomEvent("bt:admin-view", { detail: view }));
 }
 
+window.BT_ADMIN = { goTo, toast, VIEWS };
+
 $("#admNav").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-view]");
+  if (b) goTo(b.dataset.view);
+});
+$("#tabBar")?.addEventListener("click", (e) => {
   const b = e.target.closest("button[data-view]");
   if (b) goTo(b.dataset.view);
 });
@@ -513,14 +572,115 @@ function kpiCard({ icon, label, value, delta, note, tone }) {
     </article>`;
 }
 
-/* Évolution du net d'un mois à l'autre. */
+/* Évolution du net d'un mois à l'autre. Un pourcentage n'a de sens que
+   face à une base positive et significative : sinon, l'écart en DT
+   (« +18 558 % » face à −2 DT ne dit rien à personne).             */
 function netDelta(now, prev) {
-  if (prev.net) {
-    const pct = Math.round(((now.net - prev.net) / Math.abs(prev.net)) * 100);
+  if (!prev.net) return now.net > 0 ? { dir: "up", text: "Premier mois bénéficiaire" } : null;
+  if (prev.net >= 50) {
+    const pct = Math.round(((now.net - prev.net) / prev.net) * 100);
     return { dir: pct >= 0 ? "up" : "down", text: `${pct >= 0 ? "+" : ""}${pct}% vs ${monthShort(prev.key)}` };
   }
-  return now.net > 0 ? { dir: "up", text: "Premier mois bénéficiaire" } : null;
+  const diff = Math.round(now.net - prev.net);
+  if (!diff) return null;
+  return { dir: diff > 0 ? "up" : "down", text: `${diff > 0 ? "+" : "−"}${money(Math.abs(diff))} vs ${monthShort(prev.key)}` };
 }
+
+/* ----------------------------------------- à faire aujourd'hui ---- */
+/* L'atelier ouvre la console : on lui dit d'abord ce qui l'attend,
+   par ordre d'urgence, chaque ligne menant droit à l'écran utile.  */
+const DAY_MS = 86400000;
+const daysSince = (iso) => Math.max(0, Math.floor((Date.now() - new Date(iso)) / DAY_MS));
+let todoActions = [];
+
+function todoItems() {
+  const items = [];
+  const active = state.orders.filter(isActive);
+  const names = (rows) => rows.slice(0, 3).map((o) => o.customer?.name).filter(Boolean).join(", ");
+
+  const fresh = active.filter((o) => o.status === "nouveau");
+  if (fresh.length) items.push({ tone: "hot", icon: "bi-bag-heart", title: `${plural(fresh.length, "nouvelle commande", "nouvelles commandes")} à confirmer`,
+    sub: names(fresh) || "Appelez le client pour valider", go: { view: "orders", filter: "nouveau" } });
+
+  const late = active.filter((o) => ["confirmee", "atelier"].includes(o.status) && daysSince(o.statusAt || o.createdAt) >= 3);
+  if (late.length) {
+    const oldest = Math.max(...late.map((o) => daysSince(o.statusAt || o.createdAt)));
+    items.push({ tone: "warn", icon: "bi-hourglass-split", title: `${plural(late.length, "commande")} en attente depuis ${oldest} jours`,
+      sub: names(late), go: { view: "orders", filter: late.every((o) => o.status === "atelier") ? "atelier" : "confirmee" } });
+  }
+
+  const road = active.filter((o) => o.status === "expediee" && daysSince(o.statusAt || o.createdAt) >= 4);
+  if (road.length) items.push({ tone: "info", icon: "bi-truck", title: `${plural(road.length, "colis", "colis")} en route depuis plus de 4 jours`,
+    sub: "Confirmez la livraison ou relancez le livreur", go: { view: "orders", filter: "expediee" } });
+
+  const quotes = state.quotes.filter((q) => q.status === "nouveau");
+  if (quotes.length) items.push({ tone: "hot", icon: "bi-chat-square-heart", title: `${plural(quotes.length, "demande")} de devis sans réponse`,
+    sub: quotes.slice(0, 3).map((q) => q.name).filter(Boolean).join(", "), go: { view: "quotes", quote: "nouveau" } });
+
+  stockTable().filter((r) => r.state !== "ok").slice(0, 3).forEach((r) => {
+    const left = Math.round(Math.max(0, r.left) * 100) / 100;
+    items.push({ tone: r.state === "out" ? "bad" : "warn", icon: "bi-box-seam",
+      title: r.state === "out" ? `${r.label} : rupture de stock` : `${r.label} : bientôt épuisé`,
+      sub: r.state === "out"
+        ? (r.socle ? "Finition grisée en boutique · à racheter" : "À racheter avant la prochaine commande")
+        : `${left} ${unitOf(left, r.unit)} restante${left > 1 ? "s" : ""}${r.runway != null ? ` · ≈ ${plural(r.runway, "commande")} d'autonomie` : ""}`,
+      go: { view: "stock" } });
+  });
+
+  const bare = catalogRows().filter((p) => p.active !== false && !imageIdsOf(p.images).length && !safeImg(p.cover));
+  if (bare.length) items.push({ tone: "info", icon: "bi-camera", title: `${plural(bare.length, "produit")} sans photo`,
+    sub: "Une vraie photo de l'atelier vend mieux qu'un rendu", go: { view: "products" } });
+
+  const d = new Date();
+  const left = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() - d.getDate();
+  if (left <= 2) items.push({ tone: "info", icon: "bi-calendar-check",
+    title: left ? `Fin du mois dans ${plural(left, "jour")}` : "Dernier jour du mois",
+    sub: "Relevé de stock et clôture se feront automatiquement", go: { view: "archives" } });
+
+  return items;
+}
+
+function renderToday() {
+  const box = $("#todoList");
+  if (!box) return;
+  const d = new Date(), h = d.getHours();
+  $("#todayHello").textContent = h < 5 ? "Bonne nuit" : h < 12 ? "Bonjour" : h < 18 ? "Bon après-midi" : "Bonsoir";
+  $("#todayDate").textContent = d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+
+  const today = isoDay(d);
+  const mine = state.orders.filter((o) => isoDay(o.createdAt) === today && o.status !== "annulee");
+  const cash = mine.reduce((a, o) => a + num(o.total), 0);
+  const items = todoItems();
+  todoActions = items.map((i) => i.go);
+  $("#todaySub").textContent = mine.length
+    ? `${plural(mine.length, "commande")} aujourd'hui · ${money(Math.round(cash))}`
+    : "Aucune commande aujourd'hui pour le moment.";
+
+  const n = items.length;
+  $("#todayRing").innerHTML = n
+    ? `<b>${n}</b><span>à faire</span>`
+    : `<i class="bi bi-check2"></i><span>à jour</span>`;
+  $("#todayRing").classList.toggle("done", !n);
+
+  box.innerHTML = n
+    ? items.map((t, i) => `
+      <button type="button" class="todo ${t.tone}" data-todo="${i}" style="--i:${i}">
+        <span class="todo-ico"><i class="bi ${t.icon}"></i></span>
+        <span class="todo-txt"><b>${esc(t.title)}</b>${t.sub ? `<small>${esc(t.sub)}</small>` : ""}</span>
+        <i class="bi bi-chevron-right todo-go"></i>
+      </button>`).join("")
+    : `<div class="todo-empty"><i class="bi bi-stars"></i>Tout est à jour. Belle journée à l'atelier !</div>`;
+}
+
+$("#todoList")?.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-todo]");
+  const go = b && todoActions[+b.dataset.todo];
+  if (!go) return;
+  if (go.view === "orders") state.orderFilter = go.filter || "";
+  if (go.view === "quotes" && go.quote) $("#quoteFilter").value = go.quote;
+  goTo(go.view);
+  renderAll();
+});
 
 /* Le tableau de bord ne montre que le MOIS EN COURS : chaque mois repart
    de zéro, les mois écoulés restent consultables dans les archives. */
@@ -634,17 +794,30 @@ function orderDetail(o, { archived = false } = {}) {
       <strong>${money(num(i.line) || num(i.price) * num(i.qty))}</strong>
     </div>`).join("") || `<div class="muted small">Aucun article.</div>`;
 
-  return `<tr class="detail-row"><td colspan="7">
+  const phone = o.customer?.phone || "";
+  const addr = o.customer?.addr || "";
+  const intl = intlPhone(phone);
+  const hello = `Bonjour ${o.customer?.name || ""}, ici BE_TEECH 💡 au sujet de votre commande ${o.ref || ""} (${money(num(o.total))}).`;
+  const contact = `
+    <div class="contact-row">
+      ${intl ? `<a class="c-btn" href="tel:+${esc(intl)}"><i class="bi bi-telephone"></i><span>Appeler</span></a>
+      <a class="c-btn wa" href="https://wa.me/${esc(intl)}?text=${encodeURIComponent(hello)}" target="_blank" rel="noopener"><i class="bi bi-whatsapp"></i><span>WhatsApp</span></a>` : ""}
+      ${addr ? `<button class="c-btn" type="button" data-copy="${esc(addr)}"><i class="bi bi-copy"></i><span>Adresse</span></button>
+      <a class="c-btn" href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(addr)}" target="_blank" rel="noopener"><i class="bi bi-geo-alt"></i><span>Carte</span></a>` : ""}
+    </div>`;
+
+  return `<tr class="detail-row"><td colspan="8">
       <div class="detail-grid">
         <div>
           <h4>Client</h4>
           <p><strong>${esc(o.customer?.name || "—")}</strong></p>
-          <p><a href="tel:${esc(o.customer?.phone || "")}">${esc(o.customer?.phone || "—")}</a></p>
+          <p><a href="tel:${esc(phone)}">${esc(phone || "—")}</a></p>
         </div>
         <div>
           <h4>Livraison</h4>
-          <p>${esc(o.customer?.addr || "—")}</p>
+          <p>${esc(addr || "—")}</p>
         </div>
+        <div style="grid-column:1/-1">${contact}</div>
         <div>
           <h4>Commande</h4>
           <p class="muted">Passée le ${fmtDateTime(o.createdAt)}</p>
@@ -681,30 +854,47 @@ function renderOrders() {
     `${plural(active.length, "commande")} en cours · ${plural(closedNow, "soldée")} ce mois-ci, rangée${closedNow > 1 ? "s" : ""} dans les archives`;
 
   const rows = filteredOrders();
+  const peek = (o) => itemsOf(o).map((i) => `${i.name}${num(i.qty) > 1 ? ` ×${num(i.qty)}` : ""}`).join(" · ");
+  const nextBtn = (o, cls) => {
+    const to = NEXT_STATUS[o.status];
+    if (!to) return "";
+    const def = statusDef(ORDER_STATUS, to);
+    return `<button class="btn-bt btn-sm-bt next-btn ${cls}" type="button" data-next-order="${esc(o._id)}" data-next="${to}"
+              title="Passer à « ${esc(def.label)} »"><i class="bi ${def.icon}"></i><span>${NEXT_LABEL[to]}</span></button>`;
+  };
   $("#ordersBody").innerHTML = rows.length
     ? rows.map((o) => `
-      <tr class="${state.openOrder === o._id ? "is-open" : ""}">
+      <tr class="tone-${statusDef(ORDER_STATUS, o.status).tone}${state.openOrder === o._id ? " is-open" : ""}">
         <td class="ref lead" data-label="Référence">${esc(o.ref || "—")}</td>
-        <td class="muted" data-label="Date">${fmtDate(o.createdAt)}</td>
+        <td class="muted" data-label="Date" title="${esc(fmtDateTime(o.createdAt))}">${ago(o.createdAt)}</td>
         <td data-label="Client">
           <div class="fw-bold">${esc(o.customer?.name || "—")}</div>
           <div class="muted" style="font-size:.74rem">${esc(o.customer?.phone || "")}</div>
         </td>
-        <td class="muted" data-label="Articles">${qtyOf(o)} article${qtyOf(o) > 1 ? "s" : ""}</td>
+        <td class="muted" data-label="Articles">
+          <div>${qtyOf(o)} article${qtyOf(o) > 1 ? "s" : ""}</div>
+          <div class="items-peek" title="${esc(peek(o))}">${esc(peek(o))}</div>
+        </td>
         <td class="num fw-bold" data-label="Total">${money(num(o.total))}</td>
         <td data-label="Statut">${statusSelect(ORDER_STATUS, o.status, `data-order-status="${esc(o._id)}"`)}</td>
         <td class="acts">
+          ${nextBtn(o, "in-acts")}
           <button class="icon-btn sm" type="button" data-open-order="${esc(o._id)}"
                   aria-label="Détails" aria-expanded="${state.openOrder === o._id}">
             <i class="bi bi-chevron-${state.openOrder === o._id ? "up" : "down"}"></i>
           </button>
         </td>
+        <td class="next-cell">${nextBtn(o, "w-100")}</td>
       </tr>
       ${state.openOrder === o._id ? orderDetail(o) : ""}`).join("")
     : active.length
       ? emptyRow(7, "bi-funnel", "Aucune commande en cours ne correspond à ce filtre.")
       : emptyRow(7, "bi-check2-all", "Aucune commande en cours. Les commandes livrées et annulées sont dans les archives.");
 }
+
+/* Étape suivante d'une commande, en un seul geste. */
+const NEXT_STATUS = { nouveau: "confirmee", confirmee: "atelier", atelier: "expediee", expediee: "livree" };
+const NEXT_LABEL = { confirmee: "Confirmer", atelier: "Produire", expediee: "Expédier", livree: "Livrée" };
 
 $("#orderSearch").addEventListener("input", renderOrders);
 $("#orderChips").addEventListener("click", (e) => {
@@ -722,21 +912,20 @@ $("#ordersBody").addEventListener("click", (e) => {
   }
 });
 
-document.addEventListener("change", async (e) => {
-  const sel = e.target.closest("[data-order-status]");
-  if (!sel) return;
-  const id = sel.dataset.orderStatus;
-  const value = sel.value;
+/* Changement de statut, depuis la liste déroulante ou le bouton
+   « étape suivante » : mêmes règles, mêmes horodatages.          */
+async function updateOrderStatus(id, value, control) {
   const o = findOrder(id);
   const wasFinished = !!o && isFinished(o);
+  const isSelect = control?.tagName === "SELECT";
   /* Une commande soldée quitte la liste : on confirme pour éviter un
      changement accidentel au doigt. */
   if (o && FINISHED_STATUS.includes(value) && !wasFinished &&
       !confirm(`${o.ref || "Cette commande"} passe « ${statusDef(ORDER_STATUS, value).label} » et sera rangée dans les archives de ${monthLabel(currentMonth())}. Continuer ?`)) {
-    sel.value = o.status;
+    if (isSelect) control.value = o.status;
     return;
   }
-  sel.disabled = true;
+  if (control) control.disabled = true;
   try {
     const stamps = lifecycle(o, value, new Date().toISOString());
     await setStatus(COL.orders, id, value, stamps);
@@ -747,18 +936,48 @@ document.addEventListener("change", async (e) => {
     } else if (wasFinished) {
       toast(`${o?.ref || "Commande"} → ${label} · de retour dans les commandes en cours`, "bi-arrow-counterclockwise");
     } else {
-      toast(`${o?.ref || "Commande"} → ${label}`, "bi-check2-circle");
+      toast(`${o?.ref || "Commande"} → ${label}`, statusDef(ORDER_STATUS, value).icon);
     }
     if (state.openOrder === id && FINISHED_STATUS.includes(value)) state.openOrder = null;
     if (state.openArch === id && !FINISHED_STATUS.includes(value)) state.openArch = null;
     renderAll();
   } catch (err) {
     toast("Mise à jour refusée : " + (err?.message || "erreur"), "bi-exclamation-triangle");
-    if (o) sel.value = o.status;
+    if (o && isSelect) control.value = o.status;
   } finally {
-    sel.disabled = false;
+    if (control?.isConnected) control.disabled = false;
   }
+}
+
+document.addEventListener("change", (e) => {
+  const sel = e.target.closest("[data-order-status]");
+  if (sel) updateOrderStatus(sel.dataset.orderStatus, sel.value, sel);
 });
+
+document.addEventListener("click", (e) => {
+  const next = e.target.closest("[data-next-order]");
+  if (next) { updateOrderStatus(next.dataset.nextOrder, next.dataset.next, next); return; }
+
+  const copy = e.target.closest("[data-copy]");
+  if (!copy) return;
+  const text = copy.dataset.copy;
+  const done = () => toast("Copié dans le presse-papiers", "bi-clipboard-check");
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, () => legacyCopy(text) && done());
+  else if (legacyCopy(text)) done();
+});
+
+function legacyCopy(text) {
+  const t = document.createElement("textarea");
+  t.value = text;
+  t.setAttribute("readonly", "");
+  t.style.cssText = "position:fixed;opacity:0;top:0;left:0";
+  document.body.appendChild(t);
+  t.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  t.remove();
+  return ok;
+}
 
 document.addEventListener("click", async (e) => {
   const btn = e.target.closest("[data-del-order]");
@@ -794,55 +1013,39 @@ $("#exportOrders").addEventListener("click", () => {
 /* ================== 05b · SAISIE D'UNE COMMANDE ===================== */
 /* Enregistrer ou corriger une commande à la main (atelier, salon,
    Messenger…) avec exactement la même structure qu'une commande web.
-   Tout est libre : nom d'article, prix, livraison. Ce qui n'est pas
-   saisi est calculé automatiquement.                                  */
+   Pensée pour le pouce : coller le message du client remplit la fiche,
+   un client déjà servi est reconnu, un article s'ajoute d'une touche.
+   Ce qui n'est pas saisi est calculé automatiquement.                */
 const FREE_SHIP_FROM = 150;
 const SHIP_FEE = 7;
+const ORDER_DRAFT_KEY = "beteech.admin.orderDraft";
+const LAST_STATUS_KEY = "beteech.admin.lastStatus";
+const PHONE_RE = /^(\+?216)?[\s.-]?[2-59]\d{1}[\s.-]?\d{3}[\s.-]?\d{3}$/;
+const fold = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const motionOk = () => !matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-const orderModal = new bootstrap.Modal($("#orderModal"));
+const orderModalEl = $("#orderModal");
+const orderModal = new bootstrap.Modal(orderModalEl);
 let draftLines = [];
 let editingOrder = null;
 /* Vrais dès que l'atelier corrige un montant à la main : on cesse alors
    de l'écraser avec le calcul automatique.                            */
 let amountTouched = false;
 let shipTouched = false;
+let orderDirty = false;
+let orderSaved = false;
 
-function catalogue() {
-  const rows = catalogRows();
-  return rows.filter((p) => p.active !== false);
-}
-
-/* Prix de référence d'un article du catalogue, promo comprise. */
-function cataloguePrice(name) {
-  const hit = catalogue().find((p) => p.name.toLowerCase() === String(name).trim().toLowerCase());
-  if (!hit) return null;
-  return { price: hit.promo ? promoPriceOf(hit) : num(hit.price), id: hit.id, cat: hit.cat };
-}
-
-function fillOrderForm() {
-  /* Le catalogue n'est qu'une aide à la saisie : tout nom reste libre. */
-  $("#oCatalog").innerHTML = catalogue()
-    .map((p) => {
-      const price = p.promo ? promoPriceOf(p) : num(p.price);
-      return `<option value="${esc(p.name)}">${money(price)}${p.promo ? " · promo" : ""}</option>`;
-    })
-    .join("");
-  /* Le stock n'interdit rien à l'atelier : il l'avertit seulement. */
-  $("#oSocle").innerHTML = socleAvailability()
-    .map((s) => {
-      const tail = s.available ? `${s.tracked ? ` · ${s.left} en stock` : ""}` : " · rupture";
-      return `<option value="${esc(s.key)}">Socle ${esc(socleOf(s.key).n)}${tail}</option>`;
-    })
-    .join("") + `<option value="">Sans socle (autre article)</option>`;
-  $("#oStatus").innerHTML = ORDER_STATUS
-    .map((s) => `<option value="${s.key}">${esc(s.label)}</option>`).join("");
-}
+const catalogue = () => catalogRows().filter((p) => p.active !== false);
+const unitPrice = (p) => (p.promo ? promoPriceOf(p) : num(p.price));
+const lineSum = (l) => Math.round(num(l.qty) * num(l.price) * 100) / 100;
 
 /* Livraison suggérée : offerte au-delà du seuil, sinon forfait. */
 const suggestShipping = (subtotal) => (subtotal >= FREE_SHIP_FROM || !subtotal ? 0 : SHIP_FEE);
+/* Le stock n'interdit rien à l'atelier : il l'avertit seulement. */
+const firstFreeSocle = () => (socleAvailability().find((s) => s.available) || SOCLES[0]).key;
 
 function draftTotals() {
-  const lines = draftLines.reduce((a, l) => a + l.line, 0);
+  const lines = Math.round(draftLines.reduce((a, l) => a + lineSum(l), 0) * 100) / 100;
   const typedAmount = $("#oAmount").value.trim();
   const subtotal = amountTouched && typedAmount !== "" ? Math.max(0, num(typedAmount)) : lines;
 
@@ -852,50 +1055,538 @@ function draftTotals() {
   return { lines, subtotal, shipping, total: Math.round((subtotal + shipping) * 100) / 100 };
 }
 
-function renderDraft() {
-  const { lines, subtotal, shipping, total } = draftTotals();
-  if (!amountTouched) $("#oAmount").value = lines || "";
-  if (!shipTouched) $("#oShipping").value = shipping || 0;
+const markDirty = () => { orderDirty = true; };
 
-  $("#oTotal").innerHTML =
-    `<span>Total à encaisser</span><strong>${money(total)}</strong>`;
-
-  $("#oLines").innerHTML = draftLines.length
-    ? draftLines.map((l, i) => `
-      <div class="line-item">
-        <span>${esc(l.name)} <span class="muted">· ${l.socleName ? `${esc(l.socleName)} ` : ""}× ${l.qty} à ${money(l.price)}</span></span>
-        <span class="d-flex align-items-center gap-2">
-          <strong>${money(l.line)}</strong>
-          <button class="icon-btn" type="button" data-drop-line="${i}" aria-label="Retirer"
-                  style="width:28px;height:28px;flex:0 0 28px"><i class="bi bi-x-lg"></i></button>
-        </span>
-      </div>`).join("") +
-      `${subtotal !== lines ? `<div class="line-item"><span class="muted">Somme des articles</span><span class="muted">${money(lines)}</span></div>` : ""}
-       <div class="line-item"><span class="muted">Articles${subtotal !== lines ? " (corrigé)" : ""}</span><span>${money(subtotal)}</span></div>
-       <div class="line-item"><span class="muted">Livraison</span><span>${shipping ? money(shipping) : "Offerte"}</span></div>`
-    : `<div class="empty" style="padding:14px"><i class="bi bi-basket"></i>Ajoutez au moins un article.</div>`;
+/* ---------------------------------------- catalogue à la touche --- */
+function renderPicker() {
+  const raw = $("#oFind").value.trim();
+  const q = fold(raw);
+  pickerSig = `${catalogueSig()}§${$("#oFind").value}`;
+  const rows = catalogue().filter((p) => !q || fold(`${p.name} ${p.cat} ${p.id}`).includes(q));
+  $("#oPicker").innerHTML = rows.length
+    ? rows.map((p) => `
+      <button type="button" class="pick" data-pick="${esc(p.id)}" role="listitem"
+              aria-label="Ajouter ${esc(p.name)} · ${money(unitPrice(p))}">
+        ${thumb(p)}
+        <span class="pick-name">${esc(p.name)}</span>
+        <span class="pick-price">${money(unitPrice(p))}${p.promo ? ' <i class="bi bi-tags-fill"></i>' : ""}</span>
+        <b class="pick-qty" hidden></b>
+      </button>`).join("")
+    : `<div class="pick-empty"><i class="bi bi-search"></i> Rien ne correspond à « ${esc(raw)} ».
+        <button type="button" class="link-btn" data-custom-from-search>L'ajouter hors catalogue</button></div>`;
+  paintPickerBadges();
 }
 
-/* Toute saisie manuelle prend le pas sur le calcul automatique. */
-$("#oAmount").addEventListener("input", () => { amountTouched = true; renderDraft(); });
-$("#oShipping").addEventListener("input", () => { shipTouched = true; renderDraft(); });
+/* Les pastilles de quantité se mettent à jour sans redessiner les vignettes. */
+function paintPickerBadges() {
+  const inDraft = {};
+  draftLines.forEach((l) => { if (l.id) inDraft[l.id] = (inDraft[l.id] || 0) + num(l.qty); });
+  $$("#oPicker [data-pick]").forEach((b) => {
+    const n = inDraft[b.dataset.pick] || 0;
+    const tag = $(".pick-qty", b);
+    b.classList.toggle("on", n > 0);
+    tag.hidden = !n;
+    tag.textContent = n;
+  });
+}
 
-/* Choisir un article connu remplit son prix, sans jamais écraser un
-   montant déjà saisi par l'atelier. La finition ne change pas le prix ;
-   un article sans socle bascule tout seul sur « Sans socle ».        */
-const firstFreeSocle = () => (socleAvailability().find((s) => s.available) || SOCLES[0]).key;
-$("#oItem").addEventListener("input", () => {
-  const hit = cataloguePrice($("#oItem").value);
-  if (hit && !$("#oPrice").value.trim()) $("#oPrice").value = hit.price;
-  if (hit) {
-    const lamp = isLamp({ cat: hit.cat });
-    if (!lamp) $("#oSocle").value = "";
-    else if (!$("#oSocle").value) $("#oSocle").value = firstFreeSocle();
+function addCatalogLine(id, from) {
+  const p = catalogue().find((x) => x.id === id);
+  if (!p) return;
+  const price = unitPrice(p);
+  const same = draftLines.find((l) => l.id === p.id && l.price === price);
+  if (same) {
+    same.qty = Math.min(99, num(same.qty) + 1);
+    same.line = lineSum(same);
+  } else {
+    const socle = isLamp(p) ? firstFreeSocle() : "";
+    draftLines.push({
+      id: p.id, name: p.name, cat: p.cat || "", lamp: !!socle,
+      socle, socleName: socle ? socleOf(socle).n : "", qty: 1, price, line: price
+    });
+  }
+  markDirty();
+  $("[data-oerr='items']").textContent = "";
+  renderDraft({ flash: draftLines.indexOf(same || draftLines[draftLines.length - 1]) });
+  if (from && motionOk()) {
+    from.animate([{ transform: "scale(1)" }, { transform: "scale(.88)" }, { transform: "scale(1.07)" }, { transform: "none" }],
+      { duration: 460, easing: "cubic-bezier(.34,1.56,.64,1)" });
+  }
+  if (navigator.vibrate) navigator.vibrate(10);
+}
+
+function addCustomLine(name = "") {
+  const socle = firstFreeSocle();
+  draftLines.push({ id: "", name, cat: "", lamp: true, socle, socleName: socleOf(socle).n, qty: 1, price: 0, line: 0, custom: true });
+  markDirty();
+  renderDraft({ flash: draftLines.length - 1 });
+  /* Article libre : on écrit son nom tout de suite. */
+  const i = draftLines.length - 1;
+  setTimeout(() => $(`[data-line-${name ? "price" : "name"}="${i}"]`)?.focus(), 60);
+}
+
+$("#oFind").addEventListener("input", renderPicker);
+$("#oPicker").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-pick]");
+  if (b) { addCatalogLine(b.dataset.pick, b); return; }
+  if (e.target.closest("[data-custom-from-search]")) {
+    addCustomLine($("#oFind").value.trim());
+    $("#oFind").value = "";
+    renderPicker();
+  }
+});
+$("#oCustom").addEventListener("click", () => addCustomLine());
+
+/* ------------------------------------------------ lignes ---------- */
+const socleDot = (key) => socleOf(key).finish.top[0];
+
+function lineHtml(l, i) {
+  const p = l.id ? catalogue().find((x) => x.id === l.id) : null;
+  const art = p ? thumb(p) : `<div class="prod-art free"><i class="bi bi-pencil-square"></i></div>`;
+  const chips = socleAvailability().map((s) => {
+    const def = socleOf(s.key);
+    const tip = `Socle ${def.n}${s.tracked ? ` · ${s.left} en stock` : ""}${s.available ? "" : " · rupture"}`;
+    return `<button type="button" class="sc${l.socle === s.key ? " on" : ""}${s.available ? "" : " out"}"
+              data-line-socle="${i}" data-socle="${esc(s.key)}" title="${esc(tip)}" aria-pressed="${l.socle === s.key}">
+              <i style="--c:${socleDot(s.key)}"></i>${esc(def.n)}</button>`;
+  }).join("") + `<button type="button" class="sc${l.socle ? "" : " on"}" data-line-socle="${i}" data-socle="" aria-pressed="${!l.socle}">Sans socle</button>`;
+  return `
+    <div class="o-line" data-line="${i}">
+      ${art}
+      <div class="o-line-main">
+        <input class="o-line-name" type="text" value="${esc(l.name)}" data-line-name="${i}"
+               aria-label="Nom de l'article" placeholder="Nom de l'article" enterkeyhint="done">
+        <div class="sc-row" role="group" aria-label="Finition du socle">${chips}</div>
+      </div>
+      <div class="o-line-side">
+        <div class="stepper">
+          <button type="button" data-line-step="${i}" data-d="-1" aria-label="${l.qty > 1 ? "Un de moins" : "Retirer l'article"}">
+            <i class="bi bi-${l.qty > 1 ? "dash" : "trash3"}"></i></button>
+          <span>${l.qty}</span>
+          <button type="button" data-line-step="${i}" data-d="1" aria-label="Un de plus"><i class="bi bi-plus"></i></button>
+        </div>
+        <label class="o-line-price">
+          <input type="number" min="0" step="0.5" inputmode="decimal" value="${l.price || ""}" data-line-price="${i}"
+                 aria-label="Prix unitaire (DT)" placeholder="Prix" enterkeyhint="done"><span>DT</span>
+        </label>
+        <strong class="o-line-total" data-line-total="${i}">${money(lineSum(l))}</strong>
+      </div>
+    </div>`;
+}
+
+function paintTotals() {
+  const { lines, subtotal, shipping, total } = draftTotals();
+  if (!amountTouched) $("#oAmount").value = lines || "";
+  if (!shipTouched) $("#oShipping").value = "";
+  $("#oShipping").placeholder = `Auto · ${shipping ? money(shipping) : "offerte"}`;
+
+  const n = draftLines.reduce((a, l) => a + num(l.qty), 0);
+  const deal = amountTouched && subtotal !== lines;
+  const totalEl = $("#oTotal strong");
+  if (totalEl.textContent !== money(total)) {
+    totalEl.textContent = money(total);
+    if (motionOk()) totalEl.animate([{ transform: "translateY(-6px) scale(1.08)", opacity: .5 }, { transform: "none", opacity: 1 }],
+      { duration: 380, easing: "cubic-bezier(.34,1.56,.64,1)" });
+  }
+  $("#oTotalSub").textContent = n
+    ? `${plural(n, "article")}${deal ? ` · remise ${money(Math.round((lines - subtotal) * 100) / 100)}` : ""} · livraison ${shipping ? money(shipping) : "offerte"}`
+    : "Ajoutez un article";
+  $("#oCount").textContent = n ? plural(n, "article") : "";
+  $("#oShipHint").textContent = shipTouched
+    ? "Montant saisi à la main · « Auto » pour revenir au calcul."
+    : subtotal >= FREE_SHIP_FROM ? "Offerte : la commande dépasse 150 DT." : `Offerte dès 150 DT${subtotal ? ` (encore ${money(Math.round((FREE_SHIP_FROM - subtotal) * 100) / 100)})` : ""}, sinon 7 DT.`;
+
+  const shipKey = !shipTouched ? "auto" : String(num($("#oShipping").value));
+  $$("#oShipChips [data-ship]").forEach((b) => b.classList.toggle("on", b.dataset.ship === shipKey));
+  paintSteps();
+}
+
+function renderDraft({ flash = -1 } = {}) {
+  $("#oLines").innerHTML = draftLines.length
+    ? draftLines.map(lineHtml).join("")
+    : `<div class="o-empty"><i class="bi bi-hand-index-thumb"></i>Touchez un article du catalogue pour l'ajouter.</div>`;
+  if (flash > -1 && motionOk()) $(`#oLines [data-line="${flash}"]`)?.classList.add("flash");
+  paintPickerBadges();
+  paintTotals();
+}
+
+function dropLine(i) {
+  const row = $(`#oLines [data-line="${i}"]`);
+  const done = () => { draftLines.splice(i, 1); markDirty(); renderDraft(); };
+  if (!row || !motionOk()) { done(); return; }
+  row.animate([
+    { opacity: 1, transform: "none", maxHeight: `${row.offsetHeight}px` },
+    { opacity: 0, transform: "translateX(-30px)", maxHeight: "0px", paddingTop: "0px", paddingBottom: "0px", marginTop: "0px" }
+  ], { duration: 320, easing: "cubic-bezier(.22,1,.36,1)" }).onfinish = done;
+}
+
+$("#oLines").addEventListener("click", (e) => {
+  const step = e.target.closest("[data-line-step]");
+  if (step) {
+    const i = +step.dataset.lineStep;
+    const l = draftLines[i];
+    if (!l) return;
+    const qty = num(l.qty) + Number(step.dataset.d);
+    if (qty < 1) { dropLine(i); return; }
+    l.qty = Math.min(99, qty);
+    l.line = lineSum(l);
+    markDirty();
+    renderDraft();
+    return;
+  }
+  const sc = e.target.closest("[data-line-socle]");
+  if (sc) {
+    const l = draftLines[+sc.dataset.lineSocle];
+    if (!l) return;
+    l.socle = sc.dataset.socle;
+    l.lamp = !!l.socle;
+    l.socleName = l.socle ? socleOf(l.socle).n : "";
+    markDirty();
+    renderDraft();
   }
 });
 
-function openOrderForm(o) {
+/* Nom et prix se corrigent sur place, sans redessiner (le clavier reste). */
+$("#oLines").addEventListener("input", (e) => {
+  const nameEl = e.target.closest("[data-line-name]");
+  const priceEl = e.target.closest("[data-line-price]");
+  const l = draftLines[+(nameEl?.dataset.lineName ?? priceEl?.dataset.linePrice)];
+  if (!l) return;
+  markDirty();
+  if (nameEl) { l.name = nameEl.value; paintSteps(); return; }
+  l.price = Math.max(0, num(priceEl.value));
+  l.line = lineSum(l);
+  const cell = $(`[data-line-total="${priceEl.dataset.linePrice}"]`);
+  if (cell) cell.textContent = money(l.line);
+  paintTotals();
+});
+
+/* Un nom du catalogue tapé à la main reprend la fiche (et son prix). */
+$("#oLines").addEventListener("change", (e) => {
+  const nameEl = e.target.closest("[data-line-name]");
+  if (!nameEl) return;
+  const l = draftLines[+nameEl.dataset.lineName];
+  const hit = l && catalogue().find((p) => fold(p.name) === fold(nameEl.value.trim()));
+  if (!hit || l.id === hit.id) return;
+  l.id = hit.id; l.cat = hit.cat || ""; l.name = hit.name; delete l.custom;
+  if (!(num(l.price) > 0)) { l.price = unitPrice(hit); l.line = lineSum(l); }
+  if (!isLamp(hit)) { l.socle = ""; l.lamp = false; l.socleName = ""; }
+  renderDraft();
+});
+
+/* ---------------------------------------------- statut ----------- */
+function paintStatus() {
+  const cur = $("#oStatus").value;
+  $("#oStatusChips").innerHTML = ORDER_STATUS.map((s) => `
+    <button type="button" role="radio" aria-checked="${s.key === cur}" tabindex="${s.key === cur ? 0 : -1}"
+            class="st-chip ${s.tone}${s.key === cur ? " on" : ""}" data-status="${s.key}">
+      <i class="bi ${s.icon}"></i>${esc(s.label)}</button>`).join("");
+  $("#oDateHint").textContent = cur === "livree"
+    ? "Vente déjà livrée : comptée dans le mois de cette date."
+    : cur === "annulee"
+      ? "Annulée : rangée dans les archives du mois de cette date."
+      : "À suivre : elle apparaîtra dans « Commandes en cours ».";
+}
+function pickStatus(key, focus = false) {
+  $("#oStatus").value = key;
+  markDirty();
+  paintStatus();
+  if (focus) $(`#oStatusChips [data-status="${key}"]`)?.focus();
+}
+$("#oStatusChips").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-status]");
+  if (b) pickStatus(b.dataset.status);
+});
+$("#oStatusChips").addEventListener("keydown", (e) => {
+  if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(e.key)) return;
+  e.preventDefault();
+  const keys = ORDER_STATUS.map((s) => s.key);
+  const i = keys.indexOf($("#oStatus").value);
+  const d = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1;
+  pickStatus(keys[(i + d + keys.length) % keys.length], true);
+});
+
+/* ------------------------------------- livraison et remise -------- */
+$("#oShipping").addEventListener("input", () => { shipTouched = $("#oShipping").value.trim() !== ""; markDirty(); paintTotals(); });
+$("#oShipChips").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-ship]");
+  if (!b) return;
+  shipTouched = b.dataset.ship !== "auto";
+  $("#oShipping").value = shipTouched ? b.dataset.ship : "";
+  markDirty();
+  paintTotals();
+});
+
+const openDeal = (open) => {
+  $("#oDealBox").hidden = !open;
+  $("#oDealBtn").setAttribute("aria-expanded", String(open));
+};
+$("#oDealBtn").addEventListener("click", () => openDeal($("#oDealBox").hidden));
+$("#oAmount").addEventListener("input", () => { amountTouched = true; markDirty(); paintTotals(); });
+$("#oDealChips").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-deal]");
+  if (!b) return;
+  const { lines } = draftTotals();
+  if (b.dataset.deal === "reset") { amountTouched = false; $("#oAmount").value = lines || ""; }
+  else { amountTouched = true; $("#oAmount").value = Math.round(lines * (1 - Number(b.dataset.deal) / 100)); }
+  markDirty();
+  paintTotals();
+});
+
+/* ------------------------------------- progression des étapes ---- */
+function sectionsOk() {
+  return {
+    oSecClient: $("#oName").value.trim().length >= 2 && PHONE_RE.test($("#oPhone").value.trim()) && $("#oAddr").value.trim().length >= 6,
+    oSecItems: draftLines.length > 0 && draftLines.every((l) => l.name.trim().length >= 2 && num(l.price) > 0),
+    oSecPay: draftTotals().total > 0
+  };
+}
+function paintSteps() {
+  const ok = sectionsOk();
+  $$("#oSteps [data-jump]").forEach((b) => b.classList.toggle("done", !!ok[b.dataset.jump]));
+  $("#orderSave").classList.toggle("ready", ok.oSecClient && ok.oSecItems);
+}
+$("#oSteps").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-jump]");
+  if (b) $(`#${b.dataset.jump}`)?.scrollIntoView({ behavior: motionOk() ? "smooth" : "auto", block: "start" });
+});
+
+/* ------------------------------------------ coller un message ---- */
+/* « Bonjour, Amine Ben Salah 22 345 678 12 rue de Carthage Tunis » :
+   le téléphone se repère au chiffre près, le reste se répartit entre
+   nom (court, sans chiffres) et adresse (rue, cité, gouvernorat…).  */
+const GREETING = /^(bonjour|bonsoir|salut|salam|slm|cc|coucou|hello|hi|hey|merci|svp|stp|s'il vous plait|aslema|عسلامة|السلام عليكم|مرحبا|شكرا)\b[\s!,.]*$/i;
+const ADDR_HINT = /\b(rue|avenue|av|bd|boulevard|cite|route|rte|residence|immeuble|imm|appartement|appt|etage|lotissement|impasse|place|km|cp|code postal|gouvernorat|delegation|zone|quartier|pres de|en face)\b|شارع|نهج|حي|عمارة|ولاية|قرب/i;
+const GOV_HINT = /\b(tunis|ariana|ben arous|manouba|nabeul|zaghouan|bizerte|beja|jendouba|kef|siliana|sousse|monastir|mahdia|sfax|kairouan|kasserine|sidi bouzid|gabes|medenine|tataouine|gafsa|tozeur|kebili|marsa|hammamet|djerba|carthage|menzah|manar|ennasr|lac|bardo|mourouj|rades|ezzahra|soukra|raoued|msaken|kelibia|korba|zarzis|megrine|mornag|tebourba|sahline|ksar hellal|moknine|jemmal)\b/i;
+const FIELD_LABEL = /^\s*(nom et pr[ée]nom|nom complet|nom|pr[ée]nom|full name|name|client|الاسم الكامل|الاسم|الإسم|t[ée]l[ée]phone|t[ée]l|phone|num[ée]ro|num|mobile|gsm|رقم الهاتف|الهاتف|رقم|adresse|address|adr|العنوان|livraison|ville|city)\s*[:：\-–=]\s*/i;
+const CHATTY = /\b(je|j'|veux|voudrais|souhaite|commande|commander|svp|stp|merci|prix|combien|livraison possible|possible)\b/i;
+
+function parseClientText(raw) {
+  const out = { name: "", phone: "", addr: "" };
+  let text = String(raw || "").replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(/\r/g, "");
+  const m = text.match(/(?:\+|00)?(?:216[\s.\-]*)?([2-59]\d)[\s.\-]*(\d{3})[\s.\-]*(\d{3})(?!\d)/);
+  if (m) { out.phone = `${m[1]} ${m[2]} ${m[3]}`; text = text.replace(m[0], "\n"); }
+
+  let lines = text.split(/\n+/).map((l) => l.trim().replace(/^[-•*·]+\s*/, "")).filter(Boolean);
+  if (lines.length === 1) lines = lines[0].split(/\s*[,;|]\s*|\s+[-–]\s+/).map((l) => l.trim()).filter(Boolean);
+
+  const rest = [];
+  lines.forEach((line) => {
+    const lab = line.match(FIELD_LABEL);
+    const value = (lab ? line.slice(lab[0].length) : line).trim().replace(/[.,;]+$/, "");
+    if (!value || GREETING.test(value) || GREETING.test(fold(value))) return;
+    const key = lab ? fold(lab[1]) : "";
+    if (/^(nom|prenom|full name|name|client|الاسم|الإسم)/.test(key)) { if (!out.name) out.name = value; }
+    else if (/^(adresse|address|adr|العنوان|livraison|ville|city)/.test(key)) out.addr = out.addr ? `${out.addr}, ${value}` : value;
+    else if (/^(telephone|tel|phone|numero|num|mobile|gsm|رقم|الهاتف)/.test(key)) { /* déjà repéré */ }
+    else rest.push(value);
+  });
+
+  const placeLike = (l) => ADDR_HINT.test(fold(l)) || GOV_HINT.test(fold(l));
+  const nameLike = (l) => !/\d/.test(l) && !placeLike(l) && !CHATTY.test(fold(l)) && l.length >= 3 && l.length <= 40 && l.split(/\s+/).length <= 4;
+  if (!out.name) {
+    const i = rest.findIndex(nameLike);
+    if (i > -1) out.name = rest.splice(i, 1)[0];
+  }
+  if (!out.addr && rest.length) {
+    const places = rest.filter((l) => placeLike(l) || /\d/.test(l));
+    /* Sans indice de lieu, une seule ligne courte et non bavarde passe
+       pour l'adresse ; une phrase (« je veux la lampe… ») jamais.     */
+    const lone = rest.length === 1 && rest[0].split(/\s+/).length <= 8 && !CHATTY.test(fold(rest[0])) ? rest : [];
+    out.addr = (places.length ? places : lone).join(", ");
+  }
+  out.name = out.name.replace(/^(bonjour|bonsoir|salut|salam|cc|hello|je suis|moi c'est)[,!\s]+/i, "").trim();
+  if (out.name && out.name === out.name.toLowerCase()) out.name = out.name.replace(/(^|[\s'-])(\p{L})/gu, (_, a, c) => a + c.toUpperCase());
+  return out;
+}
+
+function applyParsed(found) {
+  const filled = [];
+  [["name", "#oName", "nom"], ["phone", "#oPhone", "téléphone"], ["addr", "#oAddr", "adresse"]].forEach(([k, sel, label]) => {
+    if (!found[k]) return;
+    $(sel).value = found[k];
+    filled.push(label);
+    flashField($(sel));
+  });
+  if (!filled.length) { toast("Aucun nom, téléphone ou adresse reconnu dans ce texte", "bi-question-circle"); return false; }
+  markDirty();
+  recogniseCustomer();
+  paintSteps();
+  toast(`Fiche remplie : ${filled.join(" · ")}`, "bi-stars");
+  return true;
+}
+const flashField = (el) => { el.classList.remove("filled"); void el.offsetWidth; el.classList.add("filled"); };
+
+$("#oPasteBtn").addEventListener("click", async () => {
+  /* Presse-papiers lisible : on remplit tout de suite ; sinon, zone de collage. */
+  try {
+    const text = navigator.clipboard?.readText ? await navigator.clipboard.readText() : "";
+    if (text && parseClientText(text).phone && applyParsed(parseClientText(text))) return;
+  } catch { /* lecture refusée : collage manuel */ }
+  $("#oPasteBox").hidden = false;
+  $("#oPaste").focus();
+});
+$("#oPasteApply").addEventListener("click", () => {
+  if (applyParsed(parseClientText($("#oPaste").value))) { $("#oPaste").value = ""; $("#oPasteBox").hidden = true; }
+});
+$("#oPasteCancel").addEventListener("click", () => { $("#oPasteBox").hidden = true; });
+
+/* Coller un message entier dans le nom ou l'adresse le répartit aussi. */
+["#oName", "#oAddr"].forEach((sel) => $(sel).addEventListener("paste", (e) => {
+  const t = e.clipboardData?.getData("text") || "";
+  if (!/\n/.test(t.trim()) || !parseClientText(t).phone) return;
+  e.preventDefault();
+  applyParsed(parseClientText(t));
+}));
+
+/* ------------------------------------------ clients connus ------- */
+/* Les commandes déjà reçues forment le carnet d'adresses de l'atelier. */
+const phoneKey = (p) => String(p || "").replace(/\D/g, "").slice(-8);
+function customerBook() {
+  const book = new Map();
+  state.orders.forEach((o) => {
+    if (editingOrder && o._id === editingOrder._id) return;
+    const c = o.customer || {};
+    const key = phoneKey(c.phone);
+    if (key.length < 8) return;
+    const at = String(o.createdAt || "");
+    const cur = book.get(key);
+    if (!cur) {
+      book.set(key, { name: c.name || "", phone: c.phone || "", addr: c.addr || "", count: 1, last: at, spent: isDelivered(o) ? num(o.total) : 0 });
+      return;
+    }
+    cur.count++;
+    if (isDelivered(o)) cur.spent += num(o.total);
+    if (at > cur.last) Object.assign(cur, { last: at, name: c.name || cur.name, addr: c.addr || cur.addr, phone: c.phone || cur.phone });
+  });
+  return [...book.values()].sort((a, b) => b.last.localeCompare(a.last));
+}
+
+function recogniseCustomer() {
+  const key = phoneKey($("#oPhone").value);
+  const box = $("#oKnownBox");
+  const hit = key.length === 8 ? customerBook().find((c) => phoneKey(c.phone) === key) : null;
+  box.hidden = !hit;
+  if (!hit) return;
+  const auto = [];
+  if (!$("#oName").value.trim() && hit.name) { $("#oName").value = hit.name; flashField($("#oName")); auto.push("nom"); }
+  if (!$("#oAddr").value.trim() && hit.addr) { $("#oAddr").value = hit.addr; flashField($("#oAddr")); auto.push("adresse"); }
+  const otherAddr = hit.addr && fold(hit.addr) !== fold($("#oAddr").value.trim());
+  $("#oKnown").innerHTML = `
+    <i class="bi bi-person-check-fill"></i>
+    <div class="min-w-0">
+      <b>Client fidèle · ${plural(hit.count, "commande")}</b>
+      <small>Dernière ${ago(hit.last)}${hit.spent ? ` · ${money(Math.round(hit.spent))} encaissés` : ""}${auto.length ? ` · ${auto.join(" et ")} repris automatiquement` : ""}</small>
+    </div>
+    ${otherAddr ? `<button type="button" class="link-btn ms-auto" data-known-addr>Reprendre son adresse</button>` : ""}`;
+  $("#oKnown").dataset.addr = hit.addr;
+  paintSteps();
+}
+
+function paintSuggest() {
+  const q = fold($("#oName").value.trim());
+  const box = $("#oSuggest");
+  const hits = q.length >= 2 ? customerBook().filter((c) => fold(c.name).includes(q)).slice(0, 4) : [];
+  box.hidden = !hits.length;
+  box.innerHTML = hits.map((c, i) => `
+    <button type="button" class="sg" role="option" data-sg="${i}" data-phone="${esc(c.phone)}" data-name="${esc(c.name)}" data-addr="${esc(c.addr)}">
+      <i class="bi bi-person"></i><span class="min-w-0"><b>${esc(c.name)}</b><small>${esc(c.phone)} · ${plural(c.count, "commande")}</small></span>
+    </button>`).join("");
+}
+
+$("#oName").addEventListener("input", () => { markDirty(); paintSuggest(); paintSteps(); });
+$("#oName").addEventListener("blur", () => setTimeout(() => { $("#oSuggest").hidden = true; }, 160));
+$("#oName").addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#oSuggest").hidden) { e.stopPropagation(); $("#oSuggest").hidden = true; } });
+$("#oSuggest").addEventListener("mousedown", (e) => e.preventDefault());
+$("#oSuggest").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-sg]");
+  if (!b) return;
+  $("#oName").value = b.dataset.name;
+  $("#oPhone").value = b.dataset.phone;
+  if (!$("#oAddr").value.trim()) $("#oAddr").value = b.dataset.addr;
+  [$("#oName"), $("#oPhone"), $("#oAddr")].forEach(flashField);
+  $("#oSuggest").hidden = true;
+  markDirty();
+  recogniseCustomer();
+});
+$("#oPhone").addEventListener("input", () => { markDirty(); recogniseCustomer(); paintSteps(); });
+$("#oAddr").addEventListener("input", () => { markDirty(); paintSteps(); });
+$("#oKnown").addEventListener("click", (e) => {
+  if (!e.target.closest("[data-known-addr]")) return;
+  $("#oAddr").value = $("#oKnown").dataset.addr || "";
+  flashField($("#oAddr"));
+  markDirty();
+  recogniseCustomer();
+});
+$("#oDate").addEventListener("input", markDirty);
+
+/* Entrée : champ suivant (jamais d'envoi accidentel au milieu de la fiche). */
+$("#orderForm").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+  const t = e.target;
+  if (t.id === "oFind") {
+    e.preventDefault();
+    const first = $("#oPicker [data-pick]");
+    if (first) { addCatalogLine(first.dataset.pick, first); t.select(); }
+    return;
+  }
+  if (t.tagName === "TEXTAREA" || t.tagName === "BUTTON") return;
+  e.preventDefault();
+  if (t.id === "oName") $("#oPhone").focus();
+  else if (t.id === "oPhone") $("#oAddr").focus();
+  else t.blur();
+});
+
+/* ----------------------------------------- brouillon ------------- */
+/* Une saisie interrompue (appel, fermeture par erreur…) n'est jamais
+   perdue : la prochaine « Nouvelle commande » la reprend.          */
+function snapshotDraft() {
+  return {
+    name: $("#oName").value, phone: $("#oPhone").value, addr: $("#oAddr").value,
+    lines: draftLines, status: $("#oStatus").value, date: $("#oDate").value,
+    amount: $("#oAmount").value, shipping: $("#oShipping").value, amountTouched, shipTouched, at: Date.now()
+  };
+}
+const hasContent = (d) => !!d && !!(d.name?.trim() || d.phone?.trim() || d.addr?.trim() || d.lines?.length);
+function readDraft() {
+  try {
+    const d = JSON.parse(localStorage.getItem(ORDER_DRAFT_KEY));
+    return hasContent(d) && Date.now() - num(d.at) < 7 * DAY_MS ? d : null;
+  } catch { return null; }
+}
+const clearDraft = () => localStorage.removeItem(ORDER_DRAFT_KEY);
+
+orderModalEl.addEventListener("hide.bs.modal", (e) => {
+  if (orderSaved || !orderDirty) return;
+  if (!editingOrder) {
+    const d = snapshotDraft();
+    if (hasContent(d)) {
+      localStorage.setItem(ORDER_DRAFT_KEY, JSON.stringify(d));
+      toast("Brouillon conservé : il vous attend à la prochaine saisie", "bi-cloud-arrow-down");
+    }
+    return;
+  }
+  if (!confirm("Quitter sans enregistrer les modifications de cette commande ?")) e.preventDefault();
+});
+orderModalEl.addEventListener("shown.bs.modal", () => {
+  if (matchMedia("(hover: hover)").matches && !editingOrder && !$("#oName").value) $("#oName").focus();
+});
+
+$("#oDraftClear").addEventListener("click", () => {
+  clearDraft();
+  orderDirty = false;
+  openOrderForm(null, { fresh: true });
+});
+
+/* ------------------------------------------- ouverture ----------- */
+/* Libellé court sur téléphone : le total garde toute la place. */
+const saveLabel = (edit) =>
+  `<i class="bi bi-check2"></i> <span>Enregistrer<span class="d-none d-sm-inline">${edit ? " les modifications" : " la commande"}</span></span>`;
+
+function openOrderForm(o, { fresh = false } = {}) {
   editingOrder = o || null;
+  orderSaved = false;
+  orderDirty = false;
   draftLines = itemsOf(o || {}).map((i) => {
     const lamp = hasSocle(i);
     return {
@@ -907,21 +1598,22 @@ function openOrderForm(o) {
   });
 
   $("#orderForm").reset();
-  fillOrderForm();
+  $("#oStatus").innerHTML = ORDER_STATUS.map((s) => `<option value="${s.key}">${esc(s.label)}</option>`).join("");
   $$("[data-oerr]").forEach((s) => (s.textContent = ""));
+  $$("#orderForm .field-bt").forEach((f) => f.classList.remove("is-bad", "filled"));
+  ["#oPasteBox", "#oKnownBox", "#oSuggest", "#oDraftNote"].forEach((s) => { $(s).hidden = true; });
+  $("#oFind").value = "";
 
   $("#orderModalTitle").textContent = o ? `Modifier · ${o.ref || "commande"}` : "Nouvelle commande";
-  $("#orderSave").innerHTML = `<i class="bi bi-check2"></i> ${o ? "Enregistrer les modifications" : "Enregistrer la commande"}`;
+  $("#orderSave").innerHTML = saveLabel(!!o);
+  $("#orderSave").classList.remove("saved");
 
   $("#oName").value  = o?.customer?.name || "";
   $("#oPhone").value = o?.customer?.phone || "";
   $("#oAddr").value  = o?.customer?.addr || "";
-  $("#oItem").value  = "";
-  $("#oPrice").value = "";
-  $("#oQty").value   = 1;
-  $("#oSocle").value = firstFreeSocle();
   $("#oDate").value  = isoDay(o?.createdAt || new Date());
-  $("#oStatus").value = o?.status || "livree";
+  const remembered = localStorage.getItem(LAST_STATUS_KEY);
+  $("#oStatus").value = o?.status || (ORDER_STATUS.some((s) => s.key === remembered) ? remembered : "livree");
 
   /* Sur une commande existante, les montants déjà enregistrés font foi. */
   const lines = draftLines.reduce((a, l) => a + l.line, 0);
@@ -929,9 +1621,31 @@ function openOrderForm(o) {
   amountTouched = !!o && Math.round(booked) !== Math.round(lines);
   shipTouched = !!o && num(o.shipping) !== suggestShipping(booked);
   $("#oAmount").value = o ? booked : "";
-  $("#oShipping").value = o ? num(o.shipping) : "";
+  $("#oShipping").value = shipTouched ? num(o.shipping) : "";
 
+  /* Brouillon d'une saisie interrompue : on le reprend tel quel. */
+  const draft = !o && !fresh ? readDraft() : null;
+  if (draft) {
+    $("#oName").value = draft.name || "";
+    $("#oPhone").value = draft.phone || "";
+    $("#oAddr").value = draft.addr || "";
+    draftLines = Array.isArray(draft.lines) ? draft.lines.filter((l) => l && typeof l.name === "string") : [];
+    if (ORDER_STATUS.some((s) => s.key === draft.status)) $("#oStatus").value = draft.status;
+    if (draft.date) $("#oDate").value = draft.date;
+    amountTouched = !!draft.amountTouched;
+    shipTouched = !!draft.shipTouched;
+    $("#oAmount").value = draft.amount || "";
+    $("#oShipping").value = draft.shipping || "";
+    $("#oDraftNote").hidden = false;
+    orderDirty = true;
+  }
+  if (!o && !draft) clearDraft();
+
+  openDeal(amountTouched);
+  paintStatus();
+  renderPicker();
   renderDraft();
+  recogniseCustomer();
   orderModal.show();
 }
 
@@ -944,63 +1658,46 @@ document.addEventListener("click", (e) => {
   if (found) openOrderForm(found);
 });
 
-$("#oAddLine").addEventListener("click", () => {
-  const name = $("#oItem").value.trim();
-  const qty = clampInt($("#oQty").value, 1, 99);
-  const socle = $("#oSocle").value ? socleOf($("#oSocle").value) : null;
-  const known = cataloguePrice(name);
-  const price = $("#oPrice").value.trim() !== ""
-    ? Math.max(0, num($("#oPrice").value))
-    : num(known?.price);
-
-  if (name.length < 2) { $("[data-oerr='items']").textContent = "Donnez un nom à l'article."; return; }
-  if (!(price > 0))    { $("[data-oerr='items']").textContent = "Indiquez le prix unitaire de l'article."; return; }
-
-  const sKey = socle ? socle.key : "";
-  const existing = draftLines.find((l) => l.name === name && l.socle === sKey && l.price === price);
-  if (existing) {
-    existing.qty = Math.min(99, existing.qty + qty);
-    existing.line = existing.qty * existing.price;
-  } else {
-    draftLines.push({
-      id: known?.id || "", name, cat: known?.cat || "", lamp: !!socle,
-      socle: sKey, socleName: socle ? socle.n : "",
-      qty, price, line: Math.round(qty * price * 100) / 100
-    });
-  }
-
-  $("#oItem").value = "";
-  $("#oPrice").value = "";
-  $("#oQty").value = 1;
-  $("[data-oerr='items']").textContent = "";
-  renderDraft();
-});
-
-$("#oLines").addEventListener("click", (e) => {
-  const b = e.target.closest("[data-drop-line]");
-  if (!b) return;
-  draftLines.splice(Number(b.dataset.dropLine), 1);
-  renderDraft();
-});
-
+/* ---------------------------------------------- envoi ------------ */
 $("#orderForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   $$("[data-oerr]").forEach((s) => (s.textContent = ""));
+  $$("#orderForm .field-bt").forEach((f) => f.classList.remove("is-bad"));
 
   const name = $("#oName").value.trim();
   const phone = $("#oPhone").value.trim();
   const addr = $("#oAddr").value.trim();
-  let bad = false;
-  const fail = (k, msg) => { $(`[data-oerr="${k}"]`).textContent = msg; bad = true; };
+  let firstBad = null;
+  const fail = (k, msg, field) => {
+    $(`[data-oerr="${k}"]`).textContent = msg;
+    field?.classList.add("is-bad");
+    firstBad ||= field || $(`[data-oerr="${k}"]`);
+  };
 
-  if (name.length < 2) fail("name", "Indiquez le nom du client.");
-  if (!/^(\+?216)?[\s.-]?[2-59]\d{1}[\s.-]?\d{3}[\s.-]?\d{3}$/.test(phone)) fail("phone", "Numéro tunisien invalide.");
-  if (addr.length < 6) fail("addr", "Adresse trop courte.");
-  if (!draftLines.length) fail("items", "Ajoutez au moins un article.");
+  if (name.length < 2) fail("name", "Indiquez le nom du client.", $("#oName"));
+  if (!PHONE_RE.test(phone)) fail("phone", "Numéro tunisien à 8 chiffres — ex. 22 345 678.", $("#oPhone"));
+  if (addr.length < 6) fail("addr", "Adresse trop courte : rue, ville ou gouvernorat.", $("#oAddr"));
+  if (!draftLines.length) fail("items", "Touchez au moins un article du catalogue.");
+  else {
+    const i = draftLines.findIndex((l) => l.name.trim().length < 2 || !(num(l.price) > 0));
+    if (i > -1) {
+      const l = draftLines[i];
+      fail("items", l.name.trim().length < 2 ? "Donnez un nom à l'article hors catalogue." : `Indiquez le prix de « ${l.name.trim()} ».`,
+        $(`[data-line-${l.name.trim().length < 2 ? "name" : "price"}="${i}"]`));
+    }
+  }
 
   const { subtotal, shipping, total } = draftTotals();
-  if (!(subtotal > 0)) fail("amount", "Le prix des articles doit être supérieur à 0.");
-  if (bad) return;
+  if (!(subtotal > 0) && draftLines.length) fail("amount", "Le prix des articles doit être supérieur à 0.", $("#oAmount"));
+  if (firstBad) {
+    if ($("#oDealBox").contains(firstBad)) openDeal(true);
+    firstBad.scrollIntoView({ behavior: motionOk() ? "smooth" : "auto", block: "center" });
+    if (motionOk()) firstBad.closest(".f-sec")?.animate(
+      [{ transform: "none" }, { transform: "translateX(-7px)" }, { transform: "translateX(6px)" }, { transform: "translateX(-3px)" }, { transform: "none" }],
+      { duration: 420, easing: "ease-in-out" });
+    if (firstBad.matches?.("input, textarea")) setTimeout(() => firstBad.focus({ preventScroll: true }), 250);
+    return;
+  }
 
   const typed = $("#oDate").value;
   const today = isoDay(new Date());
@@ -1023,13 +1720,14 @@ $("#orderForm").addEventListener("submit", async (e) => {
 
   const btn = $("#orderSave");
   btn.disabled = true;
+  btn.innerHTML = `<i class="bi bi-arrow-repeat spin"></i> <span>Enregistrement…</span>`;
   try {
     const record = {
       createdAt: !prev || dateChanged ? dayIso : prev.createdAt,
       status,
       ...stamps,
       customer: { name, phone, addr },
-      items: draftLines.map((l) => ({ ...l })),
+      items: draftLines.map(({ custom, ...l }) => ({ ...l, name: l.name.trim(), line: lineSum(l) })),
       subtotal, shipping, total,
       payment: "livraison"
     };
@@ -1044,11 +1742,17 @@ $("#orderForm").addEventListener("submit", async (e) => {
       renderAll();
     } else {
       await addOrder({ ...record, ref: `BT-${stamp}-${Math.floor(1000 + Math.random() * 9000)}`, source: "atelier" });
-      toast(`Commande enregistrée${where}`, closedIn ? "bi-archive" : "bi-bag-check");
+      localStorage.setItem(LAST_STATUS_KEY, status);
+      clearDraft();
+      toast(`Commande de ${name} enregistrée · ${money(total)}${where}`, closedIn ? "bi-archive" : "bi-bag-check");
     }
-    orderModal.hide();
+    orderSaved = true;
+    btn.classList.add("saved");
+    btn.innerHTML = `<i class="bi bi-check2-circle"></i> <span>Enregistrée</span>`;
+    setTimeout(() => orderModal.hide(), motionOk() ? 520 : 0);
   } catch (err) {
     $("[data-oerr='items']").textContent = "Enregistrement refusé : " + (err?.message || "erreur");
+    btn.innerHTML = saveLabel(!!prev);
   } finally {
     btn.disabled = false;
   }
@@ -1176,6 +1880,222 @@ prodModalEl.addEventListener("hidden.bs.modal", () => {
 $("#pShape").innerHTML = Object.keys(SHAPES)
   .map((k) => `<option value="${esc(k)}">${esc(k)}</option>`).join("");
 
+/* ------------------------------------- fiche guidée : aides ------ */
+const SHAPE_LABEL = {
+  heart: "Cœur", rose: "Rose", couple: "Couple", story: "Notre histoire", gamepad: "Manette", headset: "Casque",
+  sakura: "Sakura", torii: "Torii", tree: "Arbre", name: "Prénom", ayat: "Croissant", mosque: "Mosquée",
+  rings: "Alliances", tunisia: "Tunisie", clock: "Horloge"
+};
+const BADGE_IDEAS = ["Best-seller", "Nouveau", "Coup de cœur", "Édition limitée", "Exclusif"];
+const roomFor = (cat) => ROOMS.find((r) => r.key === cat) || ROOMS[0];
+let prodDirty = false;
+let prodSaved = false;
+let blurbIdea = 0;
+let previewArtKey = "";
+
+/* Référence suivante : bt-16 après bt-15, sans jamais réutiliser un numéro. */
+function nextRef() {
+  const nums = catalogRows().map((p) => /^bt-(\d+)$/.exec(String(p.id))?.[1]).filter(Boolean).map(Number);
+  return `bt-${String((nums.length ? Math.max(...nums) : 0) + 1).padStart(2, "0")}`;
+}
+
+/* Prix habituel d'un univers : la médiane des fiches existantes. */
+function usualPrice(cat) {
+  const prices = catalogRows().filter((p) => p.cat === cat && p.id !== editingId && num(p.price) > 0)
+    .map((p) => num(p.price)).sort((a, b) => a - b);
+  return prices.length ? prices[Math.floor(prices.length / 2)] : 0;
+}
+
+function renderShapes() {
+  const room = roomFor($("#pCat").value);
+  const cur = $("#pShape").value;
+  $("#pShapes").innerHTML = Object.keys(SHAPES).map((k) => `
+    <button type="button" class="shape-pick${k === cur ? " on" : ""}" role="radio" aria-checked="${k === cur}"
+            tabindex="${k === cur ? 0 : -1}" data-shape="${esc(k)}" title="${esc(SHAPE_LABEL[k] || k)}">
+      <svg viewBox="100 60 200 240" style="--line:${room.line};--solid:${room.solid}" aria-hidden="true">${SHAPES[k]}</svg>
+      <span>${esc(SHAPE_LABEL[k] || k)}</span>
+    </button>`).join("");
+}
+
+function pickShape(k, focus = false) {
+  if (!SHAPES[k]) return;
+  $("#pShape").value = k;
+  prodDirty = true;
+  renderShapes();
+  paintProdForm();
+  if (focus) $(`#pShapes [data-shape="${k}"]`)?.focus();
+}
+$("#pShapes").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-shape]");
+  if (b) pickShape(b.dataset.shape);
+});
+$("#pShapes").addEventListener("keydown", (e) => {
+  if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(e.key)) return;
+  e.preventDefault();
+  const keys = Object.keys(SHAPES);
+  const i = keys.indexOf($("#pShape").value);
+  pickShape(keys[(i + (e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1) + keys.length) % keys.length], true);
+});
+
+function paintStars() {
+  const v = clampInt($("#pRating").value || 5, 1, 5);
+  $("#pStars").innerHTML = [1, 2, 3, 4, 5].map((n) => `
+    <button type="button" role="radio" aria-checked="${n === v}" aria-label="${n} sur 5" data-star="${n}" class="${n <= v ? "on" : ""}">
+      <i class="bi bi-star${n <= v ? "-fill" : ""}"></i></button>`).join("") + `<span class="stars-val">${v}/5</span>`;
+}
+$("#pStars").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-star]");
+  if (!b) return;
+  $("#pRating").value = b.dataset.star;
+  prodDirty = true;
+  paintStars();
+  if (motionOk()) $$("#pStars [data-star]").forEach((s, i) => { if (i < +b.dataset.star) s.animate([{ transform: "scale(.6)" }, { transform: "scale(1.25)" }, { transform: "none" }], { duration: 380, delay: i * 45, easing: "cubic-bezier(.34,1.56,.64,1)", fill: "backwards" }); });
+});
+
+function paintBadges() {
+  const cur = fold($("#pBadge").value.trim());
+  $("#pBadgeChips").innerHTML = BADGE_IDEAS.map((b) =>
+    `<button type="button" class="mini-chip${fold(b) === cur ? " on" : ""}" data-badge="${esc(b)}" aria-pressed="${fold(b) === cur}">${esc(b)}</button>`).join("");
+}
+$("#pBadgeChips").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-badge]");
+  if (!b) return;
+  $("#pBadge").value = fold($("#pBadge").value.trim()) === fold(b.dataset.badge) ? "" : b.dataset.badge;
+  prodDirty = true;
+  paintProdForm();
+});
+
+/* Gras / italique : la syntaxe que la boutique sait afficher. */
+$(".txt-tools").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-fmt]");
+  if (!b) return;
+  const ta = $("#pBlurb"), mark = b.dataset.fmt;
+  const a = ta.selectionStart, z = ta.selectionEnd;
+  const inner = ta.value.slice(a, z) || "texte";
+  ta.setRangeText(`${mark}${inner}${mark}`, a, z, "end");
+  ta.focus();
+  ta.setSelectionRange(a + mark.length, a + mark.length + inner.length);
+  ta.dispatchEvent(new Event("input", { bubbles: true }));
+});
+
+/* Une première description prête à publier, à partir du nom et de l'univers. */
+function blurbIdeas(name, cat, lamp) {
+  const n = name || "Cette pièce";
+  if (!lamp) return [
+    `🎁 **${n}** — une création de l'univers ${cat}, fabriquée à la main dans notre atelier en Tunisie.\nPersonnalisable sur demande : un prénom, une date ou le message de votre choix.\n🚚 Livraison 24/48 h partout en Tunisie · paiement à la livraison.`,
+    `✨ **${n}**, le détail qui fait plaisir.\nChaque pièce est préparée à la main et peut être personnalisée gratuitement.\n🇹🇳 Fait main en Tunisie · livraison rapide · paiement à la livraison.`
+  ];
+  return [
+    `💡 **${n}** — une lampe 3D gravée au laser dans le plexiglass, pensée pour l'univers ${cat}.\nAllumée, la gravure prend vie en 7 couleurs LED, d'une simple touche sur le socle.\n🎁 Gravure offerte : un prénom, une date ou un message rien que pour vous.\n🇹🇳 Fabriquée à la main en Tunisie · livraison 24/48 h · paiement à la livraison.`,
+    `✨ **${n}** : la lumière qui raconte votre histoire.\nGravure laser précise, socle tactile et 7 ambiances LED pour chaque moment.\n🎁 Le cadeau parfait : nous personnalisons la gravure gratuitement.\n🚚 Livraison partout en Tunisie · paiement à la livraison.`,
+    `🌙 **${n}** — idéale en veilleuse, en déco ou en cadeau.\nUne gravure 3D fine qui s'illumine en 7 couleurs, alimentée par USB.\n*Ajoutez un prénom ou une date :* c'est offert.\n🇹🇳 Fait main dans notre atelier tunisien.`
+  ];
+}
+$("#pSuggest").addEventListener("click", () => {
+  const ta = $("#pBlurb");
+  if (ta.value.trim() && !confirm("Remplacer la description actuelle par une suggestion ?")) return;
+  const ideas = blurbIdeas($("#pName").value.trim(), $("#pCat").value, isLamp({ cat: $("#pCat").value }));
+  ta.value = ideas[blurbIdea++ % ideas.length];
+  $("#pSuggest").innerHTML = `<i class="bi bi-magic"></i> Autre suggestion`;
+  flashField(ta);
+  ta.dispatchEvent(new Event("input", { bubbles: true }));
+});
+
+/* Prix affiché en boutique : promo, prix barré, ou prix simple. */
+function draftPricing() {
+  const price = num($("#pPrice").value);
+  const promo = $("#pPromo").checked;
+  const promoPrice = num($("#pPromoPrice").value);
+  const live = promo ? (promoPrice > 0 ? promoPrice : Math.round(price * 0.8)) : price;
+  const strike = promo ? price : num($("#pOld").value);
+  const off = strike > live && live > 0 ? Math.round((1 - live / strike) * 100) : 0;
+  return { price, live, strike: strike > live ? strike : 0, off, promo };
+}
+
+function paintPreview() {
+  const cat = $("#pCat").value;
+  const lamp = isLamp({ cat });
+  const cover = draftShots.find((s) => s.src)?.src || "";
+  const artKey = `${cat}|${$("#pShape").value}|${cover.length}:${cover.slice(-24)}`;
+  if (artKey !== previewArtKey) {
+    previewArtKey = artKey;
+    const room = roomFor(cat);
+    const skin = { from: room.g[0], to: room.g[1], light: room.solid, line: room.line, still: true };
+    $("#pPreview").dataset.art = "1";
+    $("#pPreview").innerHTML = `
+      <div class="pv-art">${cover ? `<img src="${esc(cover)}" alt="">`
+        : lamp ? lampSvg({ shape: SHAPES[$("#pShape").value] ? $("#pShape").value : room.shape, ...skin }) : itemSvg({ icon: roomIcon(cat), ...skin })}</div>
+      <div class="pv-body"></div><span class="pv-tag">Aperçu boutique</span>`;
+  }
+  const { live, strike, off, promo } = draftPricing();
+  const badge = promo ? ($("#pPromoLabel").value.trim() || (off ? `−${off}%` : "Promo")) : $("#pBadge").value.trim();
+  $(".pv-body", $("#pPreview")).innerHTML = `
+    <span class="pv-cat">${esc(cat)}${badge ? ` · <b class="pv-badge${promo ? " hot" : ""}">${esc(badge)}</b>` : ""}</span>
+    <b class="pv-name">${esc($("#pName").value.trim() || "Nom du produit")}</b>
+    ${$("#pAr").value.trim() ? `<span class="pv-ar" dir="rtl">${esc($("#pAr").value.trim())}</span>` : ""}
+    <span class="pv-price">${live ? money(live) : "— DT"}${strike ? ` <s>${money(strike)}</s>` : ""}</span>
+    <span class="pv-stars">${starHtml(clampInt($("#pRating").value || 5, 1, 5))}${$("#pActive").checked ? "" : ' <em class="pv-off"><i class="bi bi-eye-slash"></i> Masqué</em>'}</span>`;
+}
+
+function paintProdForm() {
+  const cat = $("#pCat").value;
+  const usual = usualPrice(cat);
+  const price = num($("#pPrice").value);
+  const hint = $("#pPriceHint");
+  hint.hidden = !usual || price === usual;
+  hint.innerHTML = usual ? `<i class="bi bi-lightbulb"></i> Habituel en ${esc(cat)} : ${money(usual)}` : "";
+
+  const { live, strike, off, promo } = draftPricing();
+  $("#pOldHint").textContent = !promo && strike && off ? `Affiché « −${off} % » en boutique` : "";
+  $("#pPromoLive").innerHTML = promo && num($("#pPrice").value) > 0
+    ? `<i class="bi bi-stars"></i> Prix promo : <b>${money(live)}</b>${off ? ` (−${off} %)` : ""} · visible dans « Promos »` : "";
+
+  const n = $("#pBlurb").value.trim().length;
+  $("#pBlurbCount").textContent = n ? `${n} caractères${n < 60 ? " · un peu court" : ""}` : "";
+  $("#pBlurbCount").classList.toggle("warn", n > 0 && n < 60);
+  const shots = draftShots.length;
+  $("#pShotCount").textContent = shots ? plural(shots, "photo") : "Aucune photo";
+
+  $("#pFootPrice").textContent = live ? money(live) : "—";
+  $("#pFootSub").textContent = [strike ? `au lieu de ${money(strike)}` : "", $("#pActive").checked ? "visible" : "masqué", plural(shots, "photo")]
+    .filter(Boolean).join(" · ");
+
+  const id = $("#pId").value.trim().toLowerCase().replace(/\s+/g, "-");
+  const ok = {
+    pSecMain: $("#pName").value.trim().length > 0 && price > 0 && /^[a-z0-9][a-z0-9-]{1,31}$/.test(id),
+    pSecLook: shots > 0,
+    pSecText: n >= 20
+  };
+  $$("#pSteps [data-jump]").forEach((b) => b.classList.toggle("done", !!ok[b.dataset.jump]));
+  $("#prodSave").classList.toggle("ready", ok.pSecMain && ok.pSecText);
+  paintBadges();
+  paintPreview();
+}
+
+$("#pPriceHint").addEventListener("click", () => {
+  $("#pPrice").value = usualPrice($("#pCat").value);
+  flashField($("#pPrice"));
+  prodDirty = true;
+  paintProdForm();
+});
+$("#prodForm").addEventListener("input", () => { prodDirty = true; paintProdForm(); });
+$("#prodForm").addEventListener("change", () => { prodDirty = true; paintProdForm(); });
+$("#pSteps").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-jump]");
+  if (b) $(`#${b.dataset.jump}`)?.scrollIntoView({ behavior: motionOk() ? "smooth" : "auto", block: "start" });
+});
+/* Entrée dans un champ simple : champ suivant, pas d'envoi prématuré. */
+$("#prodForm").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.target.tagName !== "INPUT" || e.target.type === "checkbox") return;
+  e.preventDefault();
+  const fields = $$("#prodForm input:not([hidden]):not([type=checkbox]):not([type=file]), #prodForm select, #prodForm textarea")
+    .filter((f) => f.offsetParent);
+  fields[fields.indexOf(e.target) + 1]?.focus();
+});
+prodModalEl.addEventListener("hide.bs.modal", (e) => {
+  if (prodDirty && !prodSaved && !confirm("Quitter sans enregistrer cette fiche ?")) e.preventDefault();
+});
+
 /* Le motif gravé n'a de sens que pour une lampe LED : un article
    d'un univers « autre produit » prend l'icône de son univers.     */
 function syncProductKind() {
@@ -1183,6 +2103,7 @@ function syncProductKind() {
   $("#pShapeBox").hidden = !lamp;
   $("#pKindHint").hidden = lamp;
   if (!lamp) $("#pKindIcon").className = `bi bi-${roomIcon($("#pCat").value)}`;
+  else renderShapes();
 }
 $("#pCat").addEventListener("change", syncProductKind);
 
@@ -1257,8 +2178,43 @@ function renderProducts() {
 
 $("#productSearch").addEventListener("input", renderProducts);
 
+/* Univers du formulaire : lampes LED et autres articles en deux groupes. */
+function fillCatSelect() {
+  const opt = (r) => `<option value="${esc(r.key)}">${esc(r.key)}</option>`;
+  const lampRooms = ROOMS.filter((r) => r.lamp !== false);
+  const itemRooms = ROOMS.filter((r) => r.lamp === false);
+  $("#pCat").innerHTML = itemRooms.length
+    ? `<optgroup label="Lampes LED · avec socle">${lampRooms.map(opt).join("")}</optgroup>` +
+      `<optgroup label="Autres articles · sans socle">${itemRooms.map(opt).join("")}</optgroup>`
+    : ROOMS.map(opt).join("");
+  $("#pCat").dataset.sig = ROOMS.map((r) => `${r.key}:${r.lamp}`).join("|");
+}
+
+let refTouched = false;
+$("#pId").addEventListener("input", () => { refTouched = true; });
+
+/* Une saisie ouverte avant l'arrivée des données se met à jour toute
+   seule (univers, référence suivante, catalogue), sans rien perdre. */
+let pickerSig = "";
+const catalogueSig = () => catalogue().map((p) => `${p.id}:${p.name}:${unitPrice(p)}:${String(p.cover || "").length}`).join("|");
+function refreshOpenForms() {
+  if (orderModalEl.classList.contains("show") && `${catalogueSig()}§${$("#oFind").value}` !== pickerSig) renderPicker();
+  if (!prodModalEl.classList.contains("show") || editingId) return;
+  let changed = false;
+  if ($("#pCat").dataset.sig !== ROOMS.map((r) => `${r.key}:${r.lamp}`).join("|")) {
+    const cur = $("#pCat").value;
+    fillCatSelect();
+    $("#pCat").value = ROOMS.some((r) => r.key === cur) ? cur : ROOMS[0].key;
+    syncProductKind();
+    changed = true;
+  }
+  if (!refTouched && $("#pId").value !== nextRef()) { $("#pId").value = nextRef(); changed = true; }
+  if (changed) paintProdForm();
+}
+
 function openProduct(p) {
   editingId = p ? p.id : null;
+  refTouched = false;
   const ids = imageIdsOf(p?.images);
   draftShots = ids.map((id) => ({ id, src: null, missing: false, failed: false }));
   dropShots = [];
@@ -1268,18 +2224,12 @@ function openProduct(p) {
   $$("#prodForm .err-bt").forEach((e) => (e.textContent = ""));
   $$("#prodForm .field-bt").forEach((f) => f.classList.remove("is-bad"));
 
-  /* Les univers peuvent avoir changé depuis le dernier affichage :
-     lampes LED et autres articles sont proposés en deux groupes.   */
-  const opt = (r) => `<option value="${esc(r.key)}">${esc(r.key)}</option>`;
-  const lampRooms = ROOMS.filter((r) => r.lamp !== false);
-  const itemRooms = ROOMS.filter((r) => r.lamp === false);
-  $("#pCat").innerHTML = itemRooms.length
-    ? `<optgroup label="Lampes LED · avec socle">${lampRooms.map(opt).join("")}</optgroup>` +
-      `<optgroup label="Autres articles · sans socle">${itemRooms.map(opt).join("")}</optgroup>`
-    : ROOMS.map(opt).join("");
+  /* Les univers peuvent avoir changé depuis le dernier affichage. */
+  fillCatSelect();
 
-  $("#pId").value     = p?.id || "";
+  $("#pId").value     = p?.id || nextRef();
   $("#pId").disabled  = !!p;
+  $("#pIdHint").textContent = p ? "La référence d'une fiche publiée ne change plus." : "Proposée automatiquement · modifiable";
   $("#pName").value   = p?.name || "";
   $("#pCat").value    = p?.cat || ROOMS[0].key;
   $("#pShape").value  = SHAPES[p?.shape] ? p.shape : (ROOMS.find((r) => r.key === p?.cat)?.shape || "heart");
@@ -1298,7 +2248,16 @@ function openProduct(p) {
   $("#prodDelete").classList.toggle("d-none", !(p && p._saved));
   $("[data-perr='images']").textContent = "";
 
+  prodDirty = false;
+  prodSaved = false;
+  blurbIdea = 0;
+  previewArtKey = "";
+  $("#pSuggest").innerHTML = `<i class="bi bi-magic"></i> Suggérer un texte`;
+  $("#prodSave").classList.remove("saved");
+  $("#prodSave").innerHTML = `<i class="bi bi-check2"></i> <span>Enregistrer</span>`;
+  paintStars();
   renderShots();
+  paintProdForm();
   prodModal.show();
 }
 
@@ -1389,6 +2348,7 @@ function renderShots() {
       ${i > 0 ? `<button class="shot-act" type="button" data-shot-left="${i}" title="Avancer" aria-label="Avancer"><i class="bi bi-arrow-left"></i></button>` : ""}
       <button class="shot-act" type="button" data-shot-drop="${i}" title="Retirer" aria-label="Retirer"><i class="bi bi-x"></i></button>
     </div>`).join("");
+  paintProdForm();
 }
 
 $("#pPick").addEventListener("click", () => {
@@ -1447,6 +2407,7 @@ async function addShots(all) {
       continue;
     }
     draftShots.push({ id: null, src, missing: false, failed: false });
+    prodDirty = true;
     renderShots();
   }
 
@@ -1460,6 +2421,7 @@ $("#pImgList").addEventListener("click", async (e) => {
   if (left) {
     const i = Number(left.dataset.shotLeft);
     [draftShots[i - 1], draftShots[i]] = [draftShots[i], draftShots[i - 1]];
+    prodDirty = true;
     renderShots();
     return;
   }
@@ -1467,6 +2429,7 @@ $("#pImgList").addEventListener("click", async (e) => {
   const drop = e.target.closest("[data-shot-drop]");
   if (!drop) return;
   const [gone] = draftShots.splice(Number(drop.dataset.shotDrop), 1);
+  prodDirty = true;
   renderShots();
   /* Déjà enregistrée : la fiche publiée y renvoie encore, on ne
      l'efface qu'après l'enregistrement.                          */
@@ -1525,7 +2488,21 @@ $("#prodForm").addEventListener("submit", async (e) => {
     el.textContent = errors[key] || "";
     el.previousElementSibling?.classList.toggle("is-bad", !!errors[key]);
   });
-  if (Object.keys(errors).length) { toast("Vérifiez les champs en rouge", "bi-exclamation-circle"); return; }
+  if (Object.keys(errors).length) {
+    /* On amène le premier champ fautif sous les yeux, avec un petit signe. */
+    const first = $$("#prodForm [data-perr]").find((el) => errors[el.dataset.perr]);
+    if (first) {
+      if (first.dataset.perr === "promoPrice") $("#pPromoRow").hidden = false;
+      first.scrollIntoView({ behavior: motionOk() ? "smooth" : "auto", block: "center" });
+      if (motionOk()) first.closest(".f-sec")?.animate(
+        [{ transform: "none" }, { transform: "translateX(-7px)" }, { transform: "translateX(6px)" }, { transform: "translateX(-3px)" }, { transform: "none" }],
+        { duration: 420, easing: "ease-in-out" });
+      const field = first.previousElementSibling;
+      if (field?.matches?.("input, textarea") && !field.disabled) setTimeout(() => field.focus({ preventScroll: true }), 250);
+    }
+    toast("Vérifiez les champs en rouge", "bi-exclamation-circle");
+    return;
+  }
 
   const btn = $("#prodSave");
   btn.disabled = true;
@@ -1558,7 +2535,7 @@ $("#prodForm").addEventListener("submit", async (e) => {
       : "Enregistrement impossible : " + (err?.message || "erreur"), "bi-exclamation-triangle");
     return;
   } finally {
-    btn.innerHTML = '<i class="bi bi-check2"></i> Enregistrer';
+    if (!prodSaved) btn.innerHTML = '<i class="bi bi-check2"></i> <span>Enregistrer</span>';
     btn.disabled = false;
   }
 
@@ -1568,8 +2545,11 @@ $("#prodForm").addEventListener("submit", async (e) => {
   const i = state.products.findIndex((p) => p.id === record.id);
   if (i >= 0) state.products[i] = { ...state.products[i], ...record };
   else state.products.push({ _id: record.id, ...record });
-  prodModal.hide();
-  toast(`${record.name} enregistré · ${record.images.length} photo(s)`, "bi-cloud-check");
+  prodSaved = true;
+  btn.classList.add("saved");
+  btn.innerHTML = `<i class="bi bi-check2-circle"></i> <span>Enregistré</span>`;
+  setTimeout(() => prodModal.hide(), motionOk() ? 480 : 0);
+  toast(`${record.name} enregistré · ${plural(record.images.length, "photo")}${record.active ? "" : " · masqué en boutique"}`, "bi-cloud-check");
   renderAll();
 });
 
@@ -1583,6 +2563,7 @@ $("#prodDelete").addEventListener("click", async () => {
     forget([...new Set([...imageIdsOf(old?.images), ...draftShots.map((s) => s.id), ...dropShots].filter(Boolean))]);
     dropShots = [];
     state.products = state.products.filter((p) => p.id !== editingId);
+    prodSaved = true;
     prodModal.hide();
     toast("Fiche supprimée", "bi-trash3");
     renderAll();
@@ -1839,13 +2820,18 @@ function production() {
   return { orders: timeline.length, items, perOrder: timeline.length ? items / timeline.length : 1 };
 }
 
-function stockRows() {
-  const timeline = consumptionTimeline();
+/* `until` (ISO, exclusif) rejoue le magasin tel qu'il était à cette date :
+   c'est ce qui permet de reconstituer n'importe quel mois passé.     */
+function stockRows(until = "") {
+  const before = (at) => !until || String(at || "") < until;
+  const timeline = consumptionTimeline().filter((e) => before(e.at));
   const lastUse = timeline.length ? timeline[timeline.length - 1].at : "";
-  const used = production();
+  const used = until
+    ? { perOrder: timeline.length ? timeline.reduce((a, e) => a + e.items, 0) / timeline.length : 1 }
+    : production();
 
   const byKind = {};
-  state.supplies.forEach((s) => {
+  state.supplies.filter((s) => before(s.createdAt)).forEach((s) => {
     const key = s.kind || "autre";
     (byKind[key] || (byKind[key] = [])).push(s);
   });
@@ -2045,9 +3031,355 @@ function renderStock() {
     : emptyRow(8, "bi-boxes", "Aucune matière achetée pour le moment.");
 
   renderSupplies();
+  renderStockHistory();
 }
 
 const fmtQty = (n) => (Number.isInteger(n) ? String(n) : (Math.round(n * 100) / 100).toLocaleString("fr-FR"));
+
+/* ---------------------------- historique mensuel automatique --- */
+/* Aucun bouton à presser : dès que la console est ouverte, chaque mois
+   est relevé tout seul dans Firestore (collection « stockHistory »).
+   • Le mois en cours est tenu à jour à chaque mouvement du magasin.
+   • Un mois terminé est clôturé automatiquement, recalculé à sa date de
+     fin, puis figé : il n'est plus jamais réécrit sans vous.
+   • Les mois manquants sont reconstitués depuis les achats et les
+     commandes datés, et signalés comme tels.                         */
+const HISTORY_MAX_MONTHS = 36;
+let historyMonth = "";            // mois affiché ("" = mois en cours)
+let historyTimer = 0;
+let historySyncing = false;
+let historyLastSync = "";
+let historyError = "";
+
+const monthEndIso = (key) => monthStart(shiftMonth(key, 1)).toISOString();
+const monthStartIso = (key) => monthStart(key).toISOString();
+const daysInMonth = (key) => {
+  const d = monthStart(key);
+  return new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+};
+
+/* Empreinte stable d'un relevé, pour n'écrire que ce qui a changé. */
+function stableText(v) {
+  if (Array.isArray(v)) return `[${v.map(stableText).join(",")}]`;
+  if (v && typeof v === "object") return `{${Object.keys(v).sort().map((k) => `${k}:${stableText(v[k])}`).join(",")}}`;
+  return JSON.stringify(v ?? null);
+}
+function hashText(s) {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
+}
+
+/* Relevé d'un mois, calculé depuis la chronologie du magasin. */
+function buildStockSnapshot(month) {
+  const live = month === currentMonth();
+  const end = live ? "" : monthEndIso(month);
+  const start = monthStartIso(month);
+  const rows = stockTable(stockRows(end));
+  const opening = Object.fromEntries(stockRows(start).map((r) => [r.key, r]));
+  const consumed = (r) => num(r?.out) + num(r?.missing) + num(r?.before);
+
+  const inMonth = (at) => monthKey(at) === month;
+  const purchases = state.supplies.filter((s) => inMonth(s.createdAt));
+  const bought = {};
+  purchases.forEach((s) => { const k = s.kind || "autre"; bought[k] = num(bought[k]) + num(s.qty); });
+  const events = consumptionTimeline().filter((e) => inMonth(e.at));
+
+  const snapRows = rows.map((r) => {
+    const o = opening[r.key];
+    return {
+      key: r.key, label: r.label, unit: r.unit || "", icon: r.icon || "bi-box",
+      opening: round2(o ? o.left : 0),
+      purchased: round2(bought[r.key] || 0),
+      used: round2(Math.max(0, consumed(r) - consumed(o))),
+      left: round2(r.left), avg: round2(r.avg), value: round2(r.value),
+      min: round2(r.min), runway: r.runway ?? null, tracked: !!r.tracked, state: r.state || "ok"
+    };
+  });
+  const totals = {
+    openingValue: round2(snapRows.reduce((a, r) => a + Math.max(0, r.opening) * r.avg, 0)),
+    stockValue: round2(snapRows.reduce((a, r) => a + r.value, 0)),
+    purchaseCount: purchases.length,
+    purchasesValue: round2(supplyCost(purchases)),
+    producedOrders: events.length,
+    producedLamps: events.reduce((a, e) => a + num(e.items), 0),
+    reorderCount: snapRows.filter((r) => r.state !== "ok").length,
+    outCount: snapRows.filter((r) => r.state === "out").length
+  };
+  return { rows: snapRows, totals, sig: hashText(stableText({ rows: snapRows, totals })) };
+}
+
+/* Mois couverts par des données complètes (la fenêtre temps réel peut
+   tronquer les plus anciens : ceux-là ne sont pas reconstitués).    */
+function historyMonths() {
+  const now = currentMonth();
+  const dates = [
+    ...state.supplies.map((s) => monthKey(s.createdAt)),
+    ...consumptionTimeline().map((e) => monthKey(e.at)),
+    ...state.stockHistory.map((r) => r.month)
+  ].filter(Boolean).sort();
+  let first = dates[0] || now;
+  const edge = [state.edge.orders, state.edge.supplies].filter(Boolean).sort().pop();
+  if (edge && first <= edge) first = shiftMonth(edge, 1);
+  const floor = shiftMonth(now, -(HISTORY_MAX_MONTHS - 1));
+  if (first < floor) first = floor;
+  const list = [];
+  for (let m = first; m <= now; m = shiftMonth(m, 1)) list.push(m);
+  return list;
+}
+
+function scheduleStockHistorySync(delay = 2500) {
+  clearTimeout(historyTimer);
+  historyTimer = setTimeout(syncStockHistory, delay);
+}
+
+async function syncStockHistory() {
+  if (historySyncing) return;
+  if (!state.ready.orders || !state.ready.supplies || !state.ready.stockHistory) return;
+  historySyncing = true;
+  renderHistoryStatus();
+  const known = Object.fromEntries(state.stockHistory.map((r) => [r.month, r]));
+  const now = currentMonth();
+  try {
+    for (const month of historyMonths()) {
+      const rec = known[month];
+      if (month < now && rec?.status === "clôturé") continue;   // figé
+      const snap = buildStockSnapshot(month);
+      const closing = month < now;
+      if (!closing && rec?.sig === snap.sig) continue;          // rien n'a bougé
+      const stamp = new Date().toISOString();
+      await saveStockHistory(month, {
+        ...snap,
+        status: closing ? "clôturé" : "en cours",
+        source: rec ? (rec.source || "auto") : (closing ? "reconstitué" : "auto"),
+        capturedAt: stamp,
+        closedAt: closing ? stamp : null,
+        firstSeenAt: rec?.firstSeenAt || rec?.capturedAt || stamp
+      });
+    }
+    historyError = "";
+    historyLastSync = new Date().toISOString();
+  } catch (err) {
+    historyError = err?.message || "synchronisation impossible";
+    console.warn("Historique du stock :", err);
+  } finally {
+    historySyncing = false;
+    renderHistoryStatus();
+  }
+}
+
+/* Le changement de mois arrive aussi console ouverte. */
+setInterval(() => scheduleStockHistorySync(0), 10 * 60 * 1000);
+
+/* Relevé à afficher : celui de Firestore, ou à défaut le calcul direct. */
+function historyRecord(month) {
+  const saved = state.stockHistory.find((r) => r.month === month);
+  if (saved) return saved;
+  if (!state.ready.orders || !state.ready.supplies) return null;
+  return { month, ...buildStockSnapshot(month), status: month < currentMonth() ? "clôturé" : "en cours", source: "calcul", pending: true };
+}
+
+const unitOf = (n, unit) => (Math.abs(num(n)) > 1 && unit && !/[sx]$/.test(unit) ? `${unit}s` : unit || "");
+const relTime = (iso) => {
+  const s = Math.round((Date.now() - new Date(iso)) / 1000);
+  if (!Number.isFinite(s)) return "";
+  if (s < 45) return "à l'instant";
+  if (s < 3600) return `il y a ${Math.round(s / 60)} min`;
+  if (s < 86400) return `il y a ${Math.round(s / 3600)} h`;
+  return `le ${fmtDate(iso)}`;
+};
+
+function renderHistoryStatus() {
+  const el = $("#stockHistorySync");
+  if (!el) return;
+  let tone = "ok", icon = "bi-cloud-check", text = "Enregistrement automatique actif";
+  if (historySyncing) { tone = "busy"; icon = "bi-arrow-repeat"; text = "Synchronisation de l'historique…"; }
+  else if (historyError) { tone = "bad"; icon = "bi-cloud-slash"; text = `Historique non synchronisé : ${historyError}`; }
+  else if (historyLastSync) text = `Synchronisé ${relTime(historyLastSync)}`;
+  el.className = `history-sync ${tone}`;
+  el.innerHTML = `<i class="bi ${icon}"></i><span>${esc(text)}</span>`;
+}
+
+const STATE_BADGE = {
+  ok: ["ok", "bi-check2-circle", "Disponible"],
+  low: ["warn", "bi-exclamation-triangle", "À réassortir"],
+  out: ["bad", "bi-x-octagon", "Rupture"]
+};
+
+/* Analyse lisible du mois : tendances, ruptures et commandes conseillées. */
+function historyInsights(rec, prev) {
+  const tips = [];
+  const t = rec.totals || {};
+  const rows = Array.isArray(rec.rows) ? rec.rows : [];
+  const live = rec.month === currentMonth();
+  const prevRows = Object.fromEntries((prev?.rows || []).map((r) => [r.key, r]));
+
+  if (prev) {
+    const dv = num(t.stockValue) - num(prev.totals?.stockValue);
+    if (Math.abs(dv) >= 1) tips.push({ tone: dv > 0 ? "up" : "down", icon: dv > 0 ? "bi-graph-up-arrow" : "bi-graph-down-arrow",
+      text: `Valeur du magasin ${dv > 0 ? "en hausse" : "en baisse"} de <b>${money(Math.round(Math.abs(dv)))}</b> par rapport à ${esc(monthLabel(prev.month))}.` });
+    const dl = num(t.producedLamps) - num(prev.totals?.producedLamps);
+    if (dl && num(prev.totals?.producedLamps)) {
+      const pct = Math.round((dl / num(prev.totals.producedLamps)) * 100);
+      tips.push({ tone: dl > 0 ? "up" : "info", icon: "bi-lightning-charge",
+        text: `Production ${dl > 0 ? "en hausse" : "en recul"} de <b>${Math.abs(pct)} %</b> (${plural(num(t.producedLamps), "lampe")} contre ${num(prev.totals.producedLamps)}).` });
+    }
+  }
+
+  const top = rows.filter((r) => r.used > 0).sort((a, b) => b.used * b.avg - a.used * a.avg)[0];
+  if (top) tips.push({ tone: "info", icon: "bi-fire",
+    text: `Matière la plus consommée : <b>${esc(top.label)}</b> (${fmtQty(top.used)} ${esc(unitOf(top.used, top.unit))}${prevRows[top.key] ? `, contre ${fmtQty(prevRows[top.key].used)} le mois précédent` : ""}).` });
+
+  if (live) {
+    const now = new Date();
+    const elapsed = Math.max(1, now.getDate());
+    rows.filter((r) => r.tracked && r.used > 0).forEach((r) => {
+      const daily = r.used / elapsed;
+      const days = Math.floor(Math.max(0, r.left) / daily);
+      const need = Math.ceil(daily * 30 + num(r.min) - Math.max(0, r.left));
+      if (days <= 21) {
+        const when = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
+        tips.push({ tone: days <= 7 ? "bad" : "warn", icon: "bi-cart-plus",
+          text: `<b>${esc(r.label)}</b> : épuisement estimé ${days ? `vers le <b>${when.toLocaleDateString("fr-FR", { day: "numeric", month: "long" })}</b>` : "<b>dès maintenant</b>"} au rythme actuel${need > 0 ? ` — commander environ <b>${need} ${esc(unitOf(need, r.unit))}</b> pour tenir 30 jours` : ""}.` });
+      }
+    });
+  }
+  rows.filter((r) => r.state === "out").forEach((r) => tips.push({ tone: "bad", icon: "bi-x-octagon",
+    text: `<b>${esc(r.label)}</b> ${live ? "est en rupture : la finition est grisée en boutique" : "était en rupture à la clôture"}${r.left < 0 ? " (consommé sans stock enregistré)" : ""}.` }));
+
+  if (!tips.length) tips.push({ tone: "ok", icon: "bi-emoji-smile", text: "Mois calme : aucun mouvement notable ni alerte de réassort." });
+  return tips.slice(0, 6);
+}
+
+function renderStockHistory() {
+  const strip = $("#stockHistoryMonths");
+  if (!strip) return;
+  renderHistoryStatus();
+  const months = historyMonths();
+  const now = currentMonth();
+  if (!historyMonth || !months.includes(historyMonth)) historyMonth = now;
+
+  const records = months.map(historyRecord).filter(Boolean);
+  const peak = Math.max(1, ...records.map((r) => num(r.totals?.stockValue)));
+  strip.innerHTML = records.slice().reverse().map((r) => {
+    const v = num(r.totals?.stockValue);
+    const live = r.month === now;
+    const alert = num(r.totals?.reorderCount) > 0;
+    const d = monthStart(r.month);
+    return `<button type="button" role="tab" class="month-chip${r.month === historyMonth ? " active" : ""}${live ? " live" : ""}"
+        data-month="${r.month}" aria-selected="${r.month === historyMonth}" title="${esc(monthLabel(r.month))} · ${money(Math.round(v))}">
+        <span class="bar"><i style="height:${Math.max(6, Math.round((v / peak) * 100))}%"></i></span>
+        <span class="m">${esc(monthShort(r.month))}</span><span class="y">${d.getFullYear()}</span>
+        <span class="dot ${live ? "live" : alert ? "warn" : "ok"}"></span>
+      </button>`;
+  }).join("");
+
+  const rec = historyRecord(historyMonth);
+  const prevKey = shiftMonth(historyMonth, -1);
+  const prev = months.includes(prevKey) ? historyRecord(prevKey) : null;
+  const title = $("#stockHistoryTitle");
+  const meta = $("#stockHistoryAt");
+  if (!rec) {
+    title.textContent = monthLabel(historyMonth);
+    meta.textContent = "Chargement des données du magasin…";
+    $("#stockHistorySummary").innerHTML = "";
+    $("#stockHistoryInsights").innerHTML = "";
+    $("#stockHistoryBody").innerHTML = emptyRow(8, "bi-hourglass-split", "Préparation de l'historique…");
+    return;
+  }
+
+  const live = rec.month === now;
+  title.innerHTML = `${esc(monthLabel(rec.month))} <span class="pill ${live ? "info" : "ok"}"><i class="bi ${live ? "bi-broadcast" : "bi-lock"}"></i>${live ? "En cours" : "Clôturé"}</span>${
+    rec.source === "reconstitué" ? ` <span class="pill"><i class="bi bi-magic"></i>Reconstitué</span>` : ""}`;
+  meta.textContent = rec.pending ? "Calcul en direct · enregistrement automatique en cours…"
+    : live ? `Mis à jour automatiquement ${relTime(rec.capturedAt)} · se clôturera seul le 1er ${monthLabel(shiftMonth(rec.month, 1))}`
+    : rec.source === "reconstitué" ? `Reconstitué depuis les achats et commandes datés · clôturé le ${fmtDateTime(rec.closedAt || rec.capturedAt)}`
+    : `Clôturé automatiquement le ${fmtDateTime(rec.closedAt || rec.capturedAt)} · valeurs figées`;
+
+  const t = rec.totals || {};
+  const dv = num(t.stockValue) - num(t.openingValue);
+  const days = live ? new Date().getDate() : daysInMonth(rec.month);
+  $("#stockHistorySummary").innerHTML = [
+    kpiCard({ icon: "bi-boxes", label: live ? "Valeur actuelle du stock" : "Valeur à la clôture", value: money(Math.round(num(t.stockValue))),
+      delta: Math.abs(dv) >= 1 ? { dir: dv >= 0 ? "up" : "down", text: `${dv >= 0 ? "+" : "−"}${money(Math.round(Math.abs(dv)))} depuis le 1er` } : null,
+      note: `Ouverture : ${money(Math.round(num(t.openingValue)))}` }),
+    kpiCard({ icon: "bi-bag-plus", label: "Achats du mois", value: money(Math.round(num(t.purchasesValue))), note: plural(num(t.purchaseCount), "achat") }),
+    kpiCard({ icon: "bi-lightning-charge", label: "Production du mois", value: plural(num(t.producedLamps), "lampe"),
+      note: `${plural(num(t.producedOrders), "commande")} · ${(num(t.producedLamps) / Math.max(1, days)).toLocaleString("fr-FR", { maximumFractionDigits: 1 })}/jour` }),
+    kpiCard({ icon: "bi-exclamation-triangle", label: "Alertes de réassort", value: num(t.reorderCount),
+      tone: num(t.outCount) ? "bad" : num(t.reorderCount) ? "warn" : "", note: num(t.outCount) ? plural(num(t.outCount), "rupture") : "Aucune rupture" })
+  ].join("");
+
+  $("#stockHistoryInsights").innerHTML = historyInsights(rec, prev).map((tip, i) =>
+    `<li class="insight ${tip.tone}" style="--i:${i}"><i class="bi ${tip.icon}"></i><span>${tip.text}</span></li>`).join("");
+
+  const prevRows = Object.fromEntries((prev?.rows || []).map((r) => [r.key, r]));
+  const rows = (Array.isArray(rec.rows) ? rec.rows : []).filter((r) =>
+    r.opening || r.purchased || r.used || r.left || r.state !== "ok");
+  $("#stockHistoryBody").innerHTML = rows.length ? rows.map((r) => {
+    const [tone, icon, label] = STATE_BADGE[r.state] || STATE_BADGE.ok;
+    const cap = Math.max(1, num(r.opening) + num(r.purchased));
+    const fill = Math.max(0, Math.min(100, Math.round((Math.max(0, num(r.left)) / cap) * 100)));
+    const p = prevRows[r.key];
+    const trend = p && (p.used || r.used)
+      ? (() => {
+          const d = num(r.used) - num(p.used);
+          if (Math.abs(d) < 0.01) return `<span class="trend flat"><i class="bi bi-dash"></i>stable</span>`;
+          return `<span class="trend ${d > 0 ? "up" : "down"}"><i class="bi bi-arrow-${d > 0 ? "up" : "down"}-right"></i>${d > 0 ? "+" : "−"}${fmtQty(Math.abs(d))}</span>`;
+        })()
+      : `<span class="trend flat">—</span>`;
+    return `<tr>
+      <td data-label="Matière"><div class="d-flex align-items-center gap-2"><span class="mat-ico"><i class="bi ${esc(r.icon)}"></i></span>
+        <div><div class="fw-bold">${esc(r.label)}</div><div class="muted">${esc(r.unit)}</div></div></div></td>
+      <td class="num" data-label="Ouverture">${fmtQty(num(r.opening))}</td>
+      <td class="num in" data-label="Entrées">${r.purchased ? `+${fmtQty(num(r.purchased))}` : "0"}</td>
+      <td class="num out" data-label="Sorties">${r.used ? `−${fmtQty(num(r.used))}` : "0"}</td>
+      <td class="num" data-label="${live ? "Actuel" : "Clôture"}"><div class="fw-bold">${fmtQty(num(r.left))}</div>
+        <div class="fill-meter ${tone}" aria-hidden="true"><i style="width:${fill}%"></i></div></td>
+      <td class="num" data-label="Valeur">${money(Math.round(num(r.value) * 10) / 10)}</td>
+      <td class="num" data-label="vs mois précédent">${trend}</td>
+      <td data-label="État"><span class="pill ${tone}"><i class="bi ${icon}"></i>${label}</span></td>
+    </tr>`;
+  }).join("") : emptyRow(8, "bi-boxes", "Aucun mouvement de matière ce mois-là.");
+
+  $("#historyPrev").disabled = historyMonth <= months[0];
+  $("#historyNext").disabled = historyMonth >= now;
+}
+
+function selectHistoryMonth(month) {
+  historyMonth = month;
+  renderStockHistory();
+  $(`#stockHistoryMonths [data-month="${month}"]`)?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
+}
+
+$("#stockHistoryMonths")?.addEventListener("click", (e) => {
+  const chip = e.target.closest("[data-month]");
+  if (chip) selectHistoryMonth(chip.dataset.month);
+});
+$("#stockHistoryMonths")?.addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  e.preventDefault();
+  const months = historyMonths();
+  const i = months.indexOf(historyMonth) + (e.key === "ArrowLeft" ? -1 : 1);
+  if (months[i]) { selectHistoryMonth(months[i]); $(`#stockHistoryMonths [data-month="${months[i]}"]`)?.focus(); }
+});
+$("#historyPrev")?.addEventListener("click", () => selectHistoryMonth(shiftMonth(historyMonth, -1)));
+$("#historyNext")?.addEventListener("click", () => selectHistoryMonth(shiftMonth(historyMonth, 1)));
+$("#historyToday")?.addEventListener("click", () => selectHistoryMonth(currentMonth()));
+
+$("#historyExport")?.addEventListener("click", () => {
+  const rec = historyRecord(historyMonth);
+  if (!rec) return;
+  const head = ["Matière", "Unité", "Ouverture", "Entrées", "Sorties", "Clôture", "Coût moyen", "Valeur", "État"];
+  const lines = (rec.rows || []).map((r) => [r.label, r.unit, r.opening, r.purchased, r.used, r.left, r.avg, r.value,
+    (STATE_BADGE[r.state] || STATE_BADGE.ok)[2]]);
+  const csv = [head, ...lines].map((l) => l.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(";")).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `stock-${rec.month}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
 
 /* ------------------------------------------- journal des achats --- */
 /* Le journal affiche le mois choisi (par défaut le mois en cours) ; les
@@ -2625,7 +3957,11 @@ watchAuth((user) => {
     stopStreams();
     shell.classList.add("d-none");
     gate.classList.remove("d-none");
+    dispatchEvent(new CustomEvent("bt:admin-signout"));
     state.orders = []; state.quotes = []; state.products = []; state.supplies = []; state.categories = [];
+    state.stockHistory = [];
+    clearTimeout(historyTimer);
+    historyMonth = "";
     state.archives = {};
     state.ready = { orders: false, supplies: false, archives: false };
     state.edge = { orders: "", supplies: "" };

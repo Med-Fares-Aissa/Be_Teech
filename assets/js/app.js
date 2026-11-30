@@ -27,8 +27,18 @@
 
   $("#themeBtn")?.addEventListener("click", (e) => {
     const next = document.documentElement.getAttribute("data-bs-theme") === "dark" ? "light" : "dark";
-    applyTheme(next);
-    localStorage.setItem(THEME_KEY, next);
+    const swap = () => { applyTheme(next); localStorage.setItem(THEME_KEY, next); };
+    /* Bascule en cercle qui s'ouvre depuis le bouton (View Transitions). */
+    if (document.startViewTransition && !reduceMotion) {
+      const r = e.currentTarget.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      const end = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+      document.startViewTransition(swap).ready.then(() => {
+        document.documentElement.animate(
+          { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${end}px at ${x}px ${y}px)`] },
+          { duration: 650, easing: "cubic-bezier(.22,1,.36,1)", pseudoElement: "::view-transition-new(root)" });
+      }).catch(() => {});
+    } else swap();
     e.currentTarget.animate(
       [{ transform: "rotate(0) scale(1)" }, { transform: "rotate(180deg) scale(.8)" }, { transform: "rotate(360deg) scale(1)" }],
       { duration: 700, easing: "cubic-bezier(.22,1,.36,1)" }
@@ -228,6 +238,7 @@
     const ctx = cv.getContext("2d");
     const dpr = Math.min(devicePixelRatio || 1, 2);
     let dots = [], w = 0, h = 0, raf = 0;
+    const ptr = { x: 0, y: 0, on: false };
 
     const size = () => {
       const r = cv.parentElement.getBoundingClientRect();
@@ -250,6 +261,14 @@
     const frame = () => {
       ctx.clearRect(0, 0, w, h);
       for (const d of dots) {
+        /* Les particules s'écartent doucement du pointeur. */
+        if (ptr.on) {
+          const dx = d.x - ptr.x, dy = d.y - ptr.y, dist = Math.hypot(dx, dy);
+          if (dist < 130 && dist > 0.1) {
+            const f = (1 - dist / 130) * 1.6;
+            d.x += (dx / dist) * f; d.y += (dy / dist) * f;
+          }
+        }
         d.x += d.vx; d.y += d.vy;
         if (d.y < -10) { d.y = h + 10; d.x = Math.random() * w; }
         if (d.x < -10) d.x = w + 10;
@@ -264,6 +283,22 @@
 
     size(); frame();
     addEventListener("resize", () => { cancelAnimationFrame(raf); size(); frame(); });
+
+    const hero = cv.parentElement;
+    hero.addEventListener("pointermove", (e) => {
+      const r = cv.getBoundingClientRect();
+      ptr.x = e.clientX - r.left; ptr.y = e.clientY - r.top; ptr.on = true;
+      hero.style.setProperty("--spot-x", `${ptr.x}px`);
+      hero.style.setProperty("--spot-y", `${ptr.y}px`);
+      hero.classList.add("has-spot");
+    }, { passive: true });
+    hero.addEventListener("pointerleave", () => { ptr.on = false; hero.classList.remove("has-spot"); });
+
+    /* Hors écran, le champ de particules se met en pause. */
+    new IntersectionObserver(([en]) => {
+      cancelAnimationFrame(raf);
+      if (en.isIntersecting) frame();
+    }).observe(cv);
   })();
 
   /* ------------------------------------------- 11 · WORD ROTATOR ---- */
@@ -290,10 +325,19 @@
   /* ---------------------------------------------------- 12 · TOAST -- */
   const toastEl = $("#toast");
   const toast = toastEl ? new bootstrap.Toast(toastEl) : null;
-  const say = (msg, icon = "bi-check-circle-fill") => {
+  const say = (msg, icon = "bi-check-circle-fill", action = null) => {
     if (!toast) return;
     $("#toastMsg").textContent = msg;
     $(".toast-body i", toastEl).className = `bi ${icon} fs-5`;
+    $(".toast-action", toastEl)?.remove();
+    if (action) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "toast-action";
+      b.textContent = action.label;
+      b.addEventListener("click", () => { action.run(); toast.hide(); }, { once: true });
+      $(".toast-body", toastEl).appendChild(b);
+    }
     toast.show();
   };
 
@@ -403,13 +447,35 @@
         : `Plus que ${money(FREE_SETUP - sub)} pour la livraison offerte`;
     }
     renderBadges();
+    dispatchEvent(new CustomEvent("bt:cart", { detail: { sub, free: FREE_SETUP, count: store.cart.length } }));
   }
 
   $("#cartLines")?.addEventListener("click", (e) => {
     const rm = e.target.closest("[data-remove]");
     const q  = e.target.closest("[data-qty]");
     if (rm) {
-      store.cart = store.cart.filter((l) => l.key !== rm.dataset.remove);
+      const at = store.cart.findIndex((l) => l.key === rm.dataset.remove);
+      if (at === -1) return;
+      const [gone] = store.cart.splice(at, 1);
+      store.save();
+      const restore = () => {
+        store.cart.splice(Math.min(at, store.cart.length), 0, gone);
+        store.save();
+        renderCart();
+      };
+      const p = findProduct(gone.id);
+      say(`${p ? p.name : "Article"} retiré du panier`, "bi-trash3", { label: "Annuler", run: restore });
+      /* La ligne se replie avant que le panier ne soit redessiné. */
+      const row = rm.closest(".cart-line");
+      if (row && !reduceMotion) {
+        row.animate([
+          { opacity: 1, transform: "none", maxHeight: `${row.offsetHeight}px` },
+          { opacity: 0, transform: "translateX(40px)", maxHeight: "0px", paddingTop: "0px", paddingBottom: "0px" }
+        ], { duration: 380, easing: "cubic-bezier(.22,1,.36,1)" }).onfinish = renderCart;
+        return;
+      }
+      renderCart();
+      return;
     } else if (q) {
       const line = store.cart.find((l) => l.key === q.dataset.key);
       if (!line) return;
@@ -434,7 +500,10 @@
   }
 
   function flyToCart(sourceEl, p, socle) {
-    const target = $("#cartBtn");
+    /* Sur téléphone, le panier visible est celui de la barre du bas. */
+    const shown = (el) => { const r = el?.getBoundingClientRect(); return !!r && r.width > 0 && r.top < innerHeight && r.bottom > 0; };
+    const mCart = $("#mNavCart");
+    const target = shown(mCart) && !$(".buy-bar.show") ? mCart : $("#cartBtn");
     if (!target || reduceMotion) return;
     const a = sourceEl.getBoundingClientRect(), b = target.getBoundingClientRect();
     const ghost = document.createElement("div");
@@ -471,6 +540,14 @@
       }
     }
     renderBadges();
+    /* Les autres boutons cœur de la page suivent le même état. */
+    $$(`[data-wish="${id}"]`).forEach((b) => {
+      if (b === btn) return;
+      b.classList.toggle("is-wished", on);
+      const i = b.querySelector("i");
+      if (i) i.className = `bi bi-heart${on ? "-fill" : ""}`;
+    });
+    dispatchEvent(new CustomEvent("bt:wish", { detail: { id, on } }));
     return on;
   }
 
@@ -507,9 +584,23 @@
   const qvModal = qvModalEl ? new bootstrap.Modal(qvModalEl) : null;
   let qvState = null;
 
+  /* Aperçu rapide : la photo d'atelier telle qu'elle a été prise.  */
+  const RECENT_KEY = "beteech.recent";
+  const remember = (id) => {
+    const list = read(RECENT_KEY, []).filter((x) => x !== id);
+    list.unshift(id);
+    localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 10)));
+  };
+
   function qvPaint() {
     const p = findProduct(qvState.id);
-    $("#qvMedia").innerHTML = productShot(p, { socle: qvState.socle });
+    const html = productShot(p, { socle: qvState.socle });
+    const media = $("#qvMedia");
+    /* Changer de socle ne relance pas l'apparition de la même photo. */
+    if (media.dataset.shown !== html) {
+      media.dataset.shown = html;
+      media.innerHTML = html;
+    }
     const was = strikePrice(p);
     $("#qvPrice").innerHTML = `${money(livePrice(p))}` +
       (was ? `<span class="old">${money(was)}</span>` : "");
@@ -519,13 +610,15 @@
     const p = findProduct(id);
     if (!p || !qvModal) return;
     qvState = { id, socle: pickSocle(p) };
+    remember(id);
+    delete $("#qvMedia").dataset.shown;
 
     $("#qvCat").textContent = p.cat;
     $("#qvName").textContent = p.name;
     $("#qvAr").textContent = p.ar;
     $("#qvStars").innerHTML = starHtml(p.rating);
-    $("#qvReviews").textContent = `${p.rating} · ${p.reviews} avis`;
-    $("#qvBlurb").textContent = p.blurb;
+    $("#qvReviews").textContent = reviewLabel(p);
+    $("#qvBlurb").innerHTML = richText(p.blurb);
     $("#qvMore").href = `product.html?id=${p.id}`;
 
     $("#qvSocleBox")?.classList.toggle("d-none", !qvState.socle);
@@ -850,6 +943,7 @@
       <article class="product-card" data-card="${p.id}">
         <a class="product-media" href="product.html?id=${p.id}" aria-label="${p.name}">
           ${productShot(p)}
+          ${productSigil(p)}
           <span class="shine"></span>
         </a>
         <div class="tagline">${badge}<span class="tag">${p.cat}</span></div>
@@ -873,6 +967,7 @@
             ${isLamp(p)
               ? `<span class="swatches" title="Socle RGB 7 couleurs">${[LED_HEX[0], LED_HEX[3], LED_HEX[6]].map((c) => `<i style="background:${c}"></i>`).join("")}</span>`
               : `<span class="kind-ico" title="${p.cat}"><i class="bi bi-${roomIcon(p.cat)}"></i></span>`}
+            <button class="mini-add" type="button" data-add="${p.id}" aria-label="Ajouter ${p.name} au panier"><i class="bi bi-bag-plus"></i></button>
           </div>
         </div>
       </article>
@@ -932,6 +1027,7 @@
             <p class="mb-0 small" style="color:rgba(225,238,255,.8)"><span data-room-count="${r.key}" data-room-kind="${r.lamp === false ? "other" : "lamp"}" data-room-long></span></p>
           </div>
         </a>`).join("");
+      $$(".cat-tile", $("#catGrid")).forEach((tile) => bindTilt(tile, 4));
     }
     renderRooms();
 
@@ -966,6 +1062,8 @@
     };
 
     /* Filtres + grille : reconstruits si le dashboard modifie le catalogue */
+    let catalogReady = PRODUCTS.length > 0;
+    setTimeout(() => { if (!catalogReady) { catalogReady = true; renderCatalog(); } }, 8000);
     function renderCatalog() {
       const active = $("#filters .chip.active")?.dataset.filter || "Tout";
       const live = PRODUCTS.filter((p) => !p.hidden);
@@ -998,6 +1096,12 @@
 
       grid.innerHTML = live.length
         ? live.map(cardHtml).join("")
+        : !catalogReady
+          ? Array.from({ length: 8 }, (_, i) => `
+            <div class="col-6 col-lg-4 col-xxl-3"><div class="product-card skel" style="--i:${i}" aria-hidden="true">
+              <div class="skel-media"></div>
+              <div class="product-body"><i class="skel-line w40"></i><i class="skel-line w80"></i><i class="skel-line w60"></i></div>
+            </div></div>`).join("")
         : `<div class="col-12"><div class="empty-cart">
              <i class="bi bi-lightbulb"></i>
              <p class="mt-3 mb-1 display-font fs-5" style="color:var(--bt-fg)">Catalogue en préparation</p>
@@ -1010,6 +1114,7 @@
 
     /* Prix, promos ou descriptions édités dans le dashboard admin */
     addEventListener("bt:products", (e) => {
+      catalogReady = true;
       applyProductOverrides(e.detail);
       paintHero();
       renderCatalog();
@@ -1143,11 +1248,6 @@
     tickClock();
     setInterval(tickClock, 1000);
 
-    $("#searchBtn")?.addEventListener("click", () => {
-      $("#collection").scrollIntoView({ behavior: "smooth" });
-      say("Parcourez la collection ci-dessous", "bi-search");
-    });
-
     observeReveals();
     observeCounters();
   }
@@ -1194,21 +1294,27 @@
       $("#pdpCat").textContent = p.cat;
       $("#pdpName").textContent = p.name;
       $("#pdpAr").textContent = p.ar;
-      $("#pdpBlurb").textContent = p.blurb;
+      $("#pdpBlurb").innerHTML = richText(p.blurb);
       $("#pdpStars").innerHTML = starHtml(p.rating);
-      $("#pdpReviews").textContent = `${p.rating} · ${p.reviews} avis`;
+      $("#pdpReviews").textContent = reviewLabel(p);
       $("#pdpTag").textContent = (p.promo && (p.promoLabel || "En promo")) || p.badge || "Fait main";
       syncPrice();
+      paintSeo(p);
     };
     paintInfo();
 
     /* Gallery */
     let frames = productGallery(p, state.socle);
+    main.insertAdjacentHTML("beforeend",
+      `<span class="pdp-count" id="pdpCount" hidden></span>
+       <button class="pdp-share" id="pdpShare" type="button" aria-label="Partager ce modèle"><i class="bi bi-share"></i></button>`);
     const paint = (i) => {
       state.frame = Math.min(i, frames.length - 1);
       main.querySelector(":scope > svg, :scope > .product-shot")?.remove();
       main.insertAdjacentHTML("afterbegin", frames[state.frame]);
       $$("#pdpThumbs .pdp-thumb").forEach((t, j) => t.classList.toggle("active", state.frame === j));
+      const count = $("#pdpCount");
+      if (count) { count.textContent = `${state.frame + 1} / ${frames.length}`; count.hidden = frames.length < 2; }
     };
     const paintAll = () => {
       $("#pdpThumbs").innerHTML = frames.map((f, i) => `<div class="pdp-thumb" data-frame="${i}">${f}</div>`).join("");
@@ -1265,6 +1371,62 @@
       main.addEventListener("mouseleave", () => main.classList.remove("zoomed"));
     }
 
+    /* Essai de la lumière sur la fiche : sans photo, chaque teinte est
+       une vue de la galerie ; avec photos, un halo coloré les baigne. */
+    remember(p.id);
+    const pdpLedHost = $("#pdpLeds");
+    const pdpLed = pdpLedHost ? ledController(pdpLedHost, (i) => {
+      $("#pdpLedName").textContent = i == null ? "" : LED[i].n;
+      if (shotsOf(p).length) { tintMedia(main, i); return; }
+      tintMedia(main, null);
+      if (i != null && isLamp(p)) paint(i);
+    }) : null;
+    $("#pdpThumbs").addEventListener("click", () => pdpLed?.stop());
+
+    /* Au doigt : on balaie la photo pour passer à la suivante. */
+    let sx = null, sy = 0;
+    const slide = (dir) => {
+      pdpLed?.stop();
+      paint((state.frame + dir + frames.length) % frames.length);
+      const el = main.querySelector(":scope > svg, :scope > .product-shot");
+      if (el && !reduceMotion) {
+        el.animate([{ transform: `translateX(${dir * 32}%) scale(.96)`, opacity: 0 }, { transform: "none", opacity: 1 }],
+          { duration: 440, easing: "cubic-bezier(.22,1,.36,1)" });
+      }
+      $(`#pdpThumbs [data-frame="${state.frame}"]`)?.scrollIntoView({ block: "nearest", inline: "center", behavior: reduceMotion ? "auto" : "smooth" });
+      if (navigator.vibrate) navigator.vibrate(8);
+    };
+    main.addEventListener("touchstart", (e) => {
+      if (e.touches.length !== 1) { sx = null; return; }
+      sx = e.touches[0].clientX; sy = e.touches[0].clientY;
+    }, { passive: true });
+    main.addEventListener("touchend", (e) => {
+      if (sx == null || frames.length < 2) return;
+      const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy;
+      sx = null;
+      if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy) * 1.3) return;
+      slide(dx < 0 ? 1 : -1);
+    }, { passive: true });
+
+    /* Première visite au doigt : un léger aller-retour montre que ça glisse. */
+    if (coarse && !reduceMotion && frames.length > 1 && !sessionStorage.getItem("beteech.swipeHint")) {
+      sessionStorage.setItem("beteech.swipeHint", "1");
+      setTimeout(() => main.querySelector(":scope > svg, :scope > .product-shot")?.animate(
+        [{ transform: "none" }, { transform: "translateX(-9%)" }, { transform: "translateX(3%)" }, { transform: "none" }],
+        { duration: 1100, easing: "cubic-bezier(.45,0,.2,1)" }), 1400);
+    }
+
+    /* Partage natif (WhatsApp, Messenger…) ; sinon le lien est copié. */
+    $("#pdpShare")?.addEventListener("click", async () => {
+      const url = location.href;
+      const title = `${p.name} — BE_TEECH`;
+      try {
+        if (navigator.share) { await navigator.share({ title, text: `${p.name} · ${money(livePrice(p))} — une lampe gravée qui fait son effet ✨`, url }); return; }
+      } catch (err) { if (err?.name === "AbortError") return; }
+      try { await navigator.clipboard.writeText(url); say("Lien copié : collez-le dans WhatsApp ou Messenger", "bi-link-45deg"); }
+      catch { say("Copiez l'adresse de la page pour la partager", "bi-link-45deg"); }
+    });
+
     /* Options */
     const paintSocles = () => {
       if (!state.socle) return;
@@ -1296,6 +1458,12 @@
     const syncQty = () => {
       $("#pdpQtyVal").textContent = state.qty;
       syncPrice();
+      if (!reduceMotion) {
+        for (const el of [$("#pdpQtyVal"), $("#pdpAddPrice")]) {
+          el?.animate([{ transform: "translateY(-6px) scale(1.15)", opacity: .4 }, { transform: "none", opacity: 1 }],
+            { duration: 380, easing: "cubic-bezier(.34,1.56,.64,1)" });
+        }
+      }
     };
     $("#pdpQty").addEventListener("click", (e) => {
       const b = e.target.closest("[data-step]");
@@ -1344,8 +1512,8 @@
       ];
       $("#pdpSpecs").innerHTML = specs.map(([k, v]) => `
         <div class="col-sm-6">
-          <div class="d-flex justify-content-between border-bottom py-2" style="border-color:var(--bt-line)!important">
-            <span class="product-cat">${k}</span><strong>${v}</strong>
+          <div class="d-flex justify-content-between align-items-baseline gap-3 border-bottom py-2" style="border-color:var(--bt-line)!important">
+            <span class="product-cat flex-shrink-0">${k}</span><strong class="text-end">${v}</strong>
           </div>
         </div>`).join("");
     };
@@ -1409,8 +1577,18 @@
     if (wish) { e.preventDefault(); toggleWish(wish.dataset.wish, wish); return; }
   });
 
-  $("#wishBtn")?.addEventListener("click", () =>
-    say(store.wish.length ? `${store.wish.length} modèle(s) en favoris` : "Aucun favori pour l'instant", "bi-heart-fill"));
+  /* Le tiroir des favoris (enhance.js) prend le relais quand il existe. */
+  $("#wishBtn")?.addEventListener("click", () => {
+    if (window.BT_SHOP?.openWishlist) return window.BT_SHOP.openWishlist();
+    say(store.wish.length ? `${store.wish.length} modèle(s) en favoris` : "Aucun favori pour l'instant", "bi-heart-fill");
+  });
+
+  /* Pont vers la couche d'expérience (enhance.js). */
+  window.BT_SHOP = {
+    store, findProduct, addToCart, toggleWish, openQuickView, cardHtml, say, sparkle, bindTilt,
+    recent: () => read(RECENT_KEY, []), observeReveals,
+    hasQuickView: !!qvModal
+  };
 
   /* -------------------------------------------------- 20 · START ---- */
   /* Les univers (et leur nature lampe / autre article) arrivent du

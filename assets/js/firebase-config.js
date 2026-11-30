@@ -49,7 +49,9 @@ const COL = {
   stock: "stock",
   /* Clôtures mensuelles (privé) : un document « AAAA-MM » par mois
      terminé, avec ses totaux. Rien n'y est jamais supprimé.           */
-  archives: "archives"
+  archives: "archives",
+  /* Relevés de stock mensuels (privé), indépendants des clôtures comptables. */
+  stockHistory: "stockHistory"
 };
 
 /* Matières premières de l'atelier : unité d'achat et consommation type.

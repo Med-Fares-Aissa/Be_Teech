@@ -99,6 +99,11 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    /* Relevés mensuels privés : quantités, coûts et valorisation. */
+    match /stockHistory/{month} {
+      allow read, write: if isAdmin();
+    }
+
     /* Tout le reste est fermé. */
     match /{document=**} {
       allow read, write: if false;

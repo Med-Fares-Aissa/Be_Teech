@@ -646,17 +646,39 @@ function productGallery(p, socle) {
 }
 
 function sceneArt(s) {
+  let art;
   if (s.lamp === false) {
-    return itemSvg({ icon: s.icon, from: s.g[0], to: s.g[1], light: s.solid, line: s.line, still: false });
+    art = itemSvg({ icon: s.icon, from: s.g[0], to: s.g[1], light: s.solid, line: s.line, still: false });
+  } else {
+    art = lampSvg({
+      shape: s.shape,
+      from: s.g[0],
+      to: s.g[1],
+      light: s.solid,
+      line: s.line,
+      still: false
+    });
   }
-  return lampSvg({
-    shape: s.shape,
-    from: s.g[0],
-    to: s.g[1],
-    light: s.solid,
-    line: s.line,
-    still: false
-  });
+  const icon = s.lamp === false ? itemIconOf(s.icon).key : "lightbulb";
+  return `${art}
+    <span class="scene-emblem" style="--scene-color:${s.solid}" aria-hidden="true">
+      <svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="28"/><circle cx="32" cy="32" r="21"/>
+        <path d="M32 9v7M55 32h-7M32 55v-7M9 32h7"/></svg>
+      <i class="bi bi-${icon}"></i>
+    </span>`;
+}
+
+/* Petit sceau dessiné à partir du motif réel du produit — illustration
+   secondaire, discrète, qui ne masque jamais la photo de l'atelier. */
+function productSigil(p) {
+  const mark = isLamp(p)
+    ? (SHAPES[p.shape] || SHAPES.heart)
+    : `<text x="200" y="215" text-anchor="middle" font-family="bootstrap-icons" font-size="108">${itemIconOf(roomIcon(p.cat)).glyph}</text>`;
+  const accent = p.accent || "#38bdf8";
+  return `<span class="product-sigil" style="--sigil:${accent}" aria-hidden="true">
+    <svg viewBox="100 60 200 240" style="--solid:${accent};--line:#e0f2fe">${mark}</svg>
+    <span class="sigil-ring"></span>
+  </span>`;
 }
 
 /* --------------------------------------------------------------------------
@@ -733,6 +755,22 @@ const starHtml = (r) =>
   Array.from({ length: 5 }, (_, i) =>
     `<i class="bi bi-star${i < Math.floor(r) ? "-fill" : (i < r ? "-half" : "")}"></i>`).join("");
 
+/* Libellé de note honnête : on n'annonce jamais « 0 avis » à côté de 5 étoiles. */
+const reviewLabel = (p) => {
+  const n = Number(p?.reviews) || 0;
+  const r = Number(p?.rating) || 5;
+  return n ? `${r.toLocaleString("fr-FR")} · ${n} avis` : `Note atelier ${r}/5`;
+};
+
+/* Descriptions saisies au dashboard : texte échappé, puis seulement
+   **gras**, *italique* et retours à la ligne sont interprétés.       */
+const richText = (s) => escAttr(s)
+  .replace(/'/g, "&#39;")
+  .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+  .replace(/(^|[^*])\*(?!\s)([^*\n]+?)\*(?!\*)/g, "$1<em>$2</em>")
+  .replace(/\r?\n/g, "<br>");
+const plainText = (s) => String(s ?? "").replace(/\*\*?([^*]+)\*\*?/g, "$1");
+
 /* --------------------------------------------------------------------------
    7 · CATALOGUE PILOTÉ PAR LE DASHBOARD
    Les fiches éditées dans admin.html sont mises en cache par
@@ -790,6 +828,52 @@ function livePrice(p) {
 function strikePrice(p) {
   if (p?.promo) return Number(p.price) || 0;
   return Number(p?.old) || 0;
+}
+
+/* Métadonnées de partage (WhatsApp, Facebook, Google) d'une fiche. */
+function setMeta(attr, key, value) {
+  let el = document.head.querySelector(`meta[${attr}="${key}"]`);
+  if (!el) { el = document.createElement("meta"); el.setAttribute(attr, key); document.head.appendChild(el); }
+  el.setAttribute("content", value);
+}
+function absUrl(path) {
+  try { return new URL(path, location.href).href; } catch { return path; }
+}
+function paintSeo(p) {
+  if (!p) return;
+  const url = absUrl(`product.html?id=${encodeURIComponent(p.id)}`);
+  const desc = plainText(p.blurb || "").replace(/\s+/g, " ").trim().slice(0, 155)
+    || `${p.name} — lampe 3D LED gravée au laser, fabriquée à la main en Tunisie.`;
+  const cover = (p.shots && p.shots[0]) || "";
+  const image = cover.startsWith("data:") ? absUrl("assets/img/post.png") : absUrl(cover || "assets/img/post.png");
+  setMeta("name", "description", desc);
+  setMeta("property", "og:type", "product");
+  setMeta("property", "og:title", `${p.name} · ${money(livePrice(p))} — BE_TEECH`);
+  setMeta("property", "og:description", desc);
+  setMeta("property", "og:url", url);
+  setMeta("property", "og:image", image);
+  setMeta("property", "product:price:amount", String(livePrice(p)));
+  setMeta("property", "product:price:currency", "TND");
+  setMeta("name", "twitter:card", "summary_large_image");
+
+  let canon = document.head.querySelector('link[rel="canonical"]');
+  if (!canon) { canon = document.createElement("link"); canon.rel = "canonical"; document.head.appendChild(canon); }
+  canon.href = url;
+
+  let ld = document.getElementById("pdpJsonLd");
+  if (!ld) { ld = document.createElement("script"); ld.type = "application/ld+json"; ld.id = "pdpJsonLd"; document.head.appendChild(ld); }
+  const data = {
+    "@context": "https://schema.org", "@type": "Product",
+    name: p.name, sku: String(p.id).toUpperCase(), category: p.cat, description: desc, image: [image],
+    brand: { "@type": "Brand", name: "BE_TEECH" },
+    offers: {
+      "@type": "Offer", url, priceCurrency: "TND", price: livePrice(p),
+      availability: "https://schema.org/InStock", itemCondition: "https://schema.org/NewCondition",
+      seller: { "@type": "Organization", name: "BE_TEECH · بيتك" }
+    }
+  };
+  if (Number(p.reviews) > 0) data.aggregateRating = { "@type": "AggregateRating", ratingValue: Number(p.rating) || 5, reviewCount: Number(p.reviews) };
+  ld.textContent = JSON.stringify(data).replace(/</g, "\\u003c");
 }
 
 (() => {
