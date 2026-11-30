@@ -1,0 +1,477 @@
+/* =====================================================================
+   BE_TEECH · بيتك — couche d'expérience (enhance.js)
+   Recherche, favoris, essai de lumière, squelettes, célébrations et
+   micro-animations. Chargé après style.css, réutilise ses jetons.
+   ===================================================================== */
+
+/* ------------------------------------- 1 · BASCULE DE THÈME -------- */
+::view-transition-old(root),
+::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+
+/* ------------------------------------------ 2 · HERO : PROJECTEUR -- */
+.hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .6s var(--ease);
+  background: radial-gradient(420px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+              rgba(56, 189, 248, .16), rgba(129, 140, 248, .07) 40%, transparent 70%);
+}
+.hero.has-spot::before { opacity: 1; }
+[data-bs-theme="dark"] .hero::before {
+  background: radial-gradient(460px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+              rgba(103, 232, 249, .14), rgba(129, 140, 248, .08) 40%, transparent 70%);
+}
+.hero .btn-glow::after { animation: idleSheen 5.5s var(--ease-io) 2.5s infinite; }
+.hero .btn-glow:hover::after { animation: none; }
+@keyframes idleSheen { 0%, 70% { transform: translateX(-130%); } 100% { transform: translateX(130%); } }
+
+/* ----------------------------------------- 3 · TOAST AVEC ACTION -- */
+.toast-action {
+  margin-left: auto;
+  border: 1px solid rgba(174, 206, 255, .35);
+  background: rgba(255, 255, 255, .08);
+  color: #fff;
+  font-weight: 800;
+  font-size: .7rem;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  border-radius: 99px;
+  padding: .45rem .9rem;
+  transition: background .3s, transform .3s var(--ease-back);
+}
+.toast-action:hover { background: var(--grad-brand); transform: translateY(-2px); }
+
+/* ------------------------------------- 4 · PHOTOS EN MOUVEMENT ---- */
+/* Les photos restent fidèles (aucun filtre de couleur). Elles dérivent
+   lentement, façon travelling ; `scale`/`translate` n'entrent pas en
+   conflit avec la loupe au survol, qui agit sur `transform`.          */
+#pdpBlurb strong, #qvBlurb strong { color: var(--bt-fg); }
+.pdp-main > .product-shot,
+.qv-media > .product-shot {
+  animation: shotDrift 16s var(--ease-io) infinite alternate;
+  will-change: scale, translate;
+}
+.pdp-main.zoomed > .product-shot { animation-play-state: paused; }
+@keyframes shotDrift {
+  from { scale: 1;    translate: 0 0; }
+  to   { scale: 1.07; translate: -1.6% -1.2%; }
+}
+/* Un reflet passe sur la photo à chaque changement. */
+.pdp-main::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: linear-gradient(105deg, transparent 38%, rgba(255, 255, 255, .22) 50%, transparent 62%);
+  translate: -120% 0;
+}
+.pdp-main.sheen::after { animation: shotSheen 1.1s .12s var(--ease) both; }
+@keyframes shotSheen { to { translate: 120% 0; } }
+
+.qv-media > .product-shot { animation: shotIn .8s var(--ease) both, shotDrift 16s .8s var(--ease-io) infinite alternate; }
+.qv-media > .art-svg, .pdp-main > .art-svg { animation: shotIn .6s var(--ease) both; }
+@keyframes shotIn { from { opacity: 0; filter: blur(12px); scale: 1.06; } }
+
+/* Vignettes : elles arrivent en cascade, la photo active s'éclaire. */
+.pdp-thumb { animation: thumbIn .6s calc(var(--i, 0) * 60ms) var(--ease-back) both; }
+.pdp-thumb .product-shot { opacity: .62; transition: opacity .4s var(--ease), transform .6s var(--ease); }
+.pdp-thumb:hover .product-shot, .pdp-thumb.active .product-shot { opacity: 1; }
+.pdp-thumb.active .product-shot { transform: scale(1.08); }
+@keyframes thumbIn { from { opacity: 0; transform: translateY(14px) scale(.9); } }
+
+/* --------------------------------------------- 5 · SQUELETTES ----- */
+.product-card.skel { pointer-events: none; border-color: var(--bt-line-soft); box-shadow: none; }
+.skel-media, .skel-line {
+  display: block;
+  background: linear-gradient(100deg, var(--bt-bg-sunk) 30%, var(--bt-bg-elev) 50%, var(--bt-bg-sunk) 70%);
+  background-size: 300% 100%;
+  animation: skel 1.4s linear infinite;
+  animation-delay: calc(var(--i, 0) * 90ms);
+}
+.skel-media { aspect-ratio: 1 / 1.05; }
+.skel-line { height: .8rem; border-radius: 99px; margin-bottom: .6rem; }
+.skel-line.w40 { width: 40%; } .skel-line.w60 { width: 60%; } .skel-line.w80 { width: 80%; height: 1.1rem; }
+@keyframes skel { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+
+/* ------------------------------------------ 6 · RECHERCHE (⌘K) ---- */
+.sp { position: fixed; inset: 0; z-index: 3400; display: grid; justify-items: center; align-items: start; padding: 10vh 1rem 1rem; }
+.sp[hidden] { display: none; }
+.sp-lock, .sp-lock body { overflow: hidden; }
+.sp-backdrop {
+  position: absolute; inset: 0;
+  background: rgba(3, 8, 20, .55);
+  backdrop-filter: blur(10px) saturate(140%);
+  opacity: 0;
+  transition: opacity .3s var(--ease);
+}
+.sp-panel {
+  position: relative;
+  width: min(640px, 100%);
+  max-height: 78vh;
+  display: flex; flex-direction: column;
+  background: var(--bt-bg-elev);
+  color: var(--bt-fg);
+  border: 1px solid var(--bt-line);
+  border-radius: var(--r-lg);
+  box-shadow: 0 40px 120px -30px rgba(3, 8, 20, .75), var(--bt-glow);
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(-18px) scale(.97);
+  transition: opacity .3s var(--ease), transform .45s var(--ease-back);
+}
+.sp.open .sp-backdrop { opacity: 1; }
+.sp.open .sp-panel { opacity: 1; transform: none; }
+.sp-field { display: flex; align-items: center; gap: .8rem; padding: 1.1rem 1.3rem; border-bottom: 1px solid var(--bt-line); }
+.sp-field > i { font-size: 1.15rem; color: var(--bt-accent); }
+.sp-field input {
+  flex: 1; min-width: 0;
+  border: 0; outline: 0; background: transparent; color: var(--bt-fg);
+  font-size: 1.1rem; font-weight: 600;
+}
+.sp-field input::-webkit-search-cancel-button { display: none; }
+.sp-esc, .sp kbd {
+  font: 700 .66rem/1 var(--bt-sans);
+  padding: .35rem .5rem;
+  border-radius: 8px;
+  border: 1px solid var(--bt-line);
+  background: var(--bt-bg-sunk);
+  color: var(--bt-fg-muted);
+}
+.sp-cats { display: flex; gap: .45rem; padding: .8rem 1.3rem; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--bt-line-soft); }
+.sp-cat {
+  display: inline-flex; align-items: center; gap: .4rem; flex-shrink: 0;
+  padding: .4rem .8rem; border-radius: 99px;
+  border: 1px solid var(--bt-line); background: transparent; color: var(--bt-fg);
+  font-size: .78rem; font-weight: 700;
+  transition: all .3s var(--ease);
+}
+.sp-cat i { color: var(--bt-accent); }
+.sp-cat:hover { background: var(--grad-brand); color: #fff; border-color: transparent; transform: translateY(-2px); }
+.sp-cat:hover i { color: #fff; }
+.sp-list { overflow-y: auto; padding: .5rem; flex: 1; }
+.sp-title { font-size: .64rem; font-weight: 800; letter-spacing: .26em; text-transform: uppercase; color: var(--bt-fg-muted); padding: .6rem .8rem .4rem; }
+.sp-item {
+  display: flex; align-items: center; gap: .9rem;
+  padding: .6rem .8rem;
+  border-radius: var(--r-sm);
+  color: var(--bt-fg);
+  text-decoration: none;
+  animation: spIn .4s var(--ease) backwards;
+  animation-delay: calc(var(--i) * 35ms);
+  transition: background .2s;
+}
+@keyframes spIn { from { opacity: 0; transform: translateY(8px); } }
+.sp-item.active { background: var(--bt-bg-sunk); box-shadow: inset 3px 0 0 var(--bt-accent); }
+.sp-item mark { padding: 0; background: none; color: var(--bt-accent); text-decoration: underline 2px; text-underline-offset: 3px; }
+.sp-thumb { width: 52px; height: 52px; flex-shrink: 0; border-radius: 12px; overflow: hidden; }
+.sp-thumb > * { width: 100%; height: 100%; object-fit: cover; }
+.sp-ar { font-family: var(--bt-ar); font-size: .8rem; color: var(--bt-fg-muted); direction: rtl; }
+.sp-item .price { font-weight: 800; white-space: nowrap; }
+.sp-enter { opacity: 0; color: var(--bt-accent); transition: opacity .2s, transform .3s var(--ease); transform: translateX(-6px); }
+.sp-item.active .sp-enter { opacity: 1; transform: none; }
+.sp-empty { text-align: center; padding: 2.4rem 1rem; color: var(--bt-fg-muted); }
+.sp-empty > i { font-size: 2.4rem; display: block; margin-bottom: .6rem; color: var(--bt-accent); animation: floatY 3s var(--ease-io) infinite; }
+.sp-foot { display: flex; gap: 1rem; padding: .7rem 1.3rem; border-top: 1px solid var(--bt-line); font-size: .72rem; color: var(--bt-fg-muted); }
+.sp-foot kbd { margin-right: .2rem; }
+@media (max-width: 575.98px) {
+  .sp { padding-top: 1rem; }
+  .sp-foot { display: none; }
+  .sp-item .price { font-size: .85rem; }
+}
+
+/* --------------------------------------- 7 · LIVRAISON OFFERTE ---- */
+.free-ship-bar.is-full i {
+  background: linear-gradient(90deg, #22c55e, #22d3ee, #22c55e);
+  background-size: 200% 100%;
+  animation: hueSlide 1.6s linear infinite alternate;
+  box-shadow: 0 0 14px rgba(34, 211, 238, .7);
+}
+.confetti { position: fixed; inset: auto 0 0 0; height: 0; z-index: 3500; pointer-events: none; }
+.confetti i { position: absolute; bottom: 0; width: 9px; height: 14px; border-radius: 2px; }
+
+/* ------------------------------------------ 8 · TITRES MOT À MOT -- */
+.split .w { display: inline-block; overflow: hidden; vertical-align: top; padding-bottom: .1em; margin-bottom: -.1em; }
+.split .w > span {
+  display: inline-block;
+  transform: translateY(108%) rotate(4deg);
+  transition: transform 1s var(--ease);
+  transition-delay: calc(var(--wi) * 65ms + .1s);
+}
+.split.words-in .w > span { transform: none; }
+
+/* -------------------------------------- 9 · RETOUR EN HAUT -------- */
+.to-top { overflow: visible; }
+.to-top-ring { position: absolute; inset: -5px; width: calc(100% + 10px); height: calc(100% + 10px); pointer-events: none; }
+.to-top-ring rect {
+  fill: none;
+  stroke: var(--bt-aqua);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  transform: scale(1.1);
+  transform-origin: center;
+  filter: drop-shadow(0 0 4px rgba(103, 232, 249, .8));
+  transition: stroke-dashoffset .15s linear;
+}
+
+/* ------------------------------ 10 · BARRE D'ACHAT (MOBILE) ------- */
+.buy-bar {
+  position: fixed;
+  left: .75rem; right: .75rem;
+  bottom: max(.75rem, env(safe-area-inset-bottom));
+  z-index: 1035;
+  display: none;
+  align-items: center;
+  gap: .6rem;
+  padding: .65rem .7rem .65rem 1.1rem;
+  border-radius: var(--r);
+  background: var(--bt-glass);
+  backdrop-filter: blur(16px) saturate(160%);
+  border: 1px solid var(--bt-line);
+  box-shadow: var(--bt-shadow);
+  transform: translateY(140%);
+  transition: transform .55s var(--ease-back);
+}
+.buy-bar.show { transform: none; }
+@media (max-width: 991.98px) {
+  .buy-bar { display: flex; }
+  body:has(.buy-bar.show) .to-top { bottom: 6rem; }
+}
+
+/* --------------------------------------- 11 · BALAYAGE LASER ------ */
+.product-media::before {
+  content: "";
+  position: absolute;
+  left: 0; right: 0;
+  top: var(--scan-a, -10%);
+  height: 2px;
+  z-index: 3;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(90deg, transparent, #67e8f9 20%, #fff 50%, #67e8f9 80%, transparent);
+  box-shadow: 0 0 12px 3px rgba(103, 232, 249, .75), 0 0 40px 8px rgba(56, 189, 248, .35);
+}
+.product-media.scan::before { animation: laserScan 1.1s var(--ease-io) forwards; }
+@keyframes laserScan {
+  0%   { top: var(--scan-a); opacity: 0; }
+  12%  { opacity: 1; }
+  88%  { opacity: 1; }
+  100% { top: var(--scan-b); opacity: 0; }
+}
+
+/* --------------------------------------- 12 · FAVORIS ------------- */
+.wish-line .btn-sm-bt { padding: .5rem 1rem; }
+#wishDrawer .bi-heart-fill { transition: transform .3s var(--ease-back); }
+#wishDrawer [data-unwish]:hover .bi-heart-fill { transform: scale(1.25); }
+
+/* --------------------------------------- 13 · EMBLÈMES ILLUSTRÉS --- */
+.scene-emblem {
+  position: absolute;
+  z-index: 4;
+  top: 1rem;
+  right: 1rem;
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  border: 1px solid color-mix(in srgb, var(--scene-color) 72%, white 28%);
+  border-radius: 50%;
+  background: linear-gradient(145deg, rgba(255,255,255,.2), rgba(7,18,48,.24));
+  box-shadow: 0 0 24px color-mix(in srgb, var(--scene-color) 48%, transparent), inset 0 1px rgba(255,255,255,.28);
+  backdrop-filter: blur(8px);
+  transition: transform .6s var(--ease-back), box-shadow .5s;
+}
+.scene-emblem > svg {
+  position: absolute;
+  inset: -5px;
+  width: calc(100% + 10px);
+  height: calc(100% + 10px);
+  overflow: visible;
+  fill: none;
+  stroke: var(--scene-color);
+  stroke-width: .8;
+  opacity: .7;
+  animation: sceneOrbit 18s linear infinite;
+}
+.scene-emblem > i { font-size: 1.15rem; color: var(--scene-color); filter: drop-shadow(0 0 8px var(--scene-color)); }
+.cat-tile:hover .scene-emblem, .room-card:hover .scene-emblem { transform: scale(1.12) rotate(-8deg); box-shadow: 0 0 34px color-mix(in srgb, var(--scene-color) 72%, transparent); }
+@keyframes sceneOrbit { to { transform: rotate(360deg); } }
+
+.product-sigil {
+  position: absolute;
+  z-index: 4;
+  right: .85rem;
+  bottom: .85rem;
+  width: 54px;
+  height: 54px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255,255,255,.34);
+  border-radius: 50%;
+  background: linear-gradient(145deg, rgba(7,18,48,.62), rgba(7,18,48,.25));
+  box-shadow: 0 8px 24px rgba(3,8,20,.24), 0 0 20px color-mix(in srgb, var(--sigil) 34%, transparent);
+  backdrop-filter: blur(8px);
+  opacity: .72;
+  transform: translateY(5px) scale(.9);
+  transition: opacity .45s, transform .55s var(--ease-back);
+  pointer-events: none;
+}
+.product-sigil > svg { position: relative; z-index: 1; width: 30px; height: 34px; overflow: visible; }
+.product-sigil svg path, .product-sigil svg circle, .product-sigil svg rect, .product-sigil svg line {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.product-sigil svg [fill="var(--solid)"] { fill: var(--solid); stroke: var(--line); }
+.product-sigil svg text { fill: var(--line); font-size: 108px; }
+.sigil-ring {
+  position: absolute;
+  inset: -5px;
+  border: 1px solid color-mix(in srgb, var(--sigil) 75%, transparent);
+  border-radius: 50%;
+  opacity: .6;
+  transform: rotate(-35deg) scaleX(.72);
+  transition: transform .6s var(--ease);
+}
+.sigil-ring::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  left: 7px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--sigil);
+  box-shadow: 0 0 10px 2px var(--sigil);
+}
+.product-card:hover .product-sigil { opacity: 1; transform: none; }
+.product-card:hover .sigil-ring { transform: rotate(25deg) scaleX(.8); }
+@media (hover: none) {
+  .product-sigil { opacity: .88; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .scene-emblem > svg { animation: none; }
+  .product-sigil, .sigil-ring { transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .split .w > span { transform: none; }
+  .hero::before { display: none; }
+}
+
+/* ------------------------- 14 · CARTES AU DOIGT (prix visible) ---- */
+/* Sans survol, le bouton « Ajouter » posé sur la carte masquait le prix :
+   au doigt, il devient un petit bouton rond à côté du prix.          */
+.mini-add { display: none; }
+@media (hover: none) {
+  .media-cta { display: none; }
+  .product-card .swatches { display: none; }
+  .mini-add {
+    display: grid; place-items: center; flex: 0 0 42px; width: 42px; height: 42px; margin-left: .4rem;
+    border: 0; border-radius: 14px; background: var(--grad-brand); color: #fff; font-size: 1.05rem;
+    box-shadow: 0 10px 22px -10px rgba(37, 99, 235, .9);
+    transition: transform .35s var(--ease-back);
+  }
+  .mini-add:active { transform: scale(.86) rotate(-8deg); }
+  .product-card .kind-ico { margin-left: auto; }
+}
+
+/* ----------------------- 15 · BARRE D'ONGLETS MOBILE (boutique) ---- */
+.m-nav { display: none; }
+@media (max-width: 767.98px) {
+  body.has-mnav { padding-bottom: calc(5.4rem + env(safe-area-inset-bottom)); }
+  .m-nav {
+    position: fixed; z-index: 1030;
+    left: max(.6rem, env(safe-area-inset-left)); right: max(.6rem, env(safe-area-inset-right));
+    bottom: max(.6rem, env(safe-area-inset-bottom));
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: center;
+    padding: .35rem; border-radius: 24px;
+    background: var(--bt-glass); backdrop-filter: blur(18px) saturate(170%); -webkit-backdrop-filter: blur(18px) saturate(170%);
+    border: 1px solid var(--bt-line); box-shadow: 0 18px 44px -18px rgba(3, 8, 20, .6);
+    animation: mNavIn .7s var(--ease-back) .3s backwards;
+    transition: transform .5s var(--ease-back), opacity .3s;
+  }
+  /* Sur la fiche, la barre d'achat prend sa place : jamais deux barres. */
+  body:has(.buy-bar.show) .m-nav, body.modal-open .m-nav { transform: translateY(150%); opacity: 0; pointer-events: none; }
+  .m-nav > a, .m-nav > button {
+    position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: .1rem;
+    min-height: 50px; padding: .42rem 0 .3rem; border: 0; background: transparent; text-decoration: none;
+    color: var(--bt-fg-muted); font-size: .6rem; font-weight: 800; letter-spacing: .04em;
+    -webkit-tap-highlight-color: transparent; transition: color .3s var(--ease);
+  }
+  .m-nav > a span, .m-nav > button span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .m-nav i:not(.m-ink) { font-size: 1.22rem; line-height: 1; transition: transform .45s var(--ease-back); }
+  .m-nav .on { color: var(--bt-fg); }
+  .m-nav .on > i { color: var(--bt-accent); transform: translateY(-2px) scale(1.1); }
+  .m-nav .tap > i { animation: mTap .55s var(--ease-back); }
+  .m-ink {
+    position: absolute; top: .35rem; bottom: .35rem; left: .35rem; width: calc((100% - .7rem) / 5);
+    border-radius: 18px; background: color-mix(in srgb, var(--bt-accent) 15%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bt-accent) 25%, transparent);
+    transform: translateX(calc(var(--i, 0) * 100%)); transition: transform .6s var(--ease-back);
+  }
+  .m-badge {
+    position: absolute; top: .18rem; left: calc(50% + 4px); min-width: 18px; height: 18px; padding: 0 5px;
+    display: grid; place-items: center; border-radius: 999px; font-style: normal;
+    background: var(--grad-brand); color: #fff; font-size: .6rem; font-weight: 800;
+    box-shadow: 0 0 0 2px var(--bt-bg-elev);
+  }
+  .m-badge[hidden] { display: none; }
+  .m-badge.pop { animation: badgePop .55s var(--ease-back); }
+
+  /* Tout ce qui flotte en bas monte au-dessus de la barre. */
+  body.has-mnav .to-top { bottom: calc(5.4rem + env(safe-area-inset-bottom)); }
+  body.has-mnav:has(.buy-bar.show) .to-top { bottom: 6rem; }
+  body.has-mnav .toast-container { padding-bottom: calc(5.6rem + env(safe-area-inset-bottom)) !important; }
+}
+@keyframes mNavIn { from { transform: translateY(140%); opacity: 0; } }
+@keyframes mTap { 0% { transform: scale(1); } 35% { transform: scale(.78) rotate(-8deg); } 70% { transform: scale(1.18) translateY(-3px); } 100% { transform: translateY(-2px) scale(1.1); } }
+
+/* -------------------- 16 · MODALES EN FEUILLES (téléphone) -------- */
+.sheet-grip { display: none; }
+@media (max-width: 575.98px) {
+  .modal.sheetable .modal-dialog { margin: 0; max-width: none; min-height: 100%; display: flex; align-items: flex-end; }
+  .modal.sheetable .modal-content {
+    width: 100%; max-height: 94svh; border-radius: 26px 26px 0 0; border-bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom); overscroll-behavior: contain;
+  }
+  .modal.sheetable.fade .modal-dialog { transform: translateY(100%); transition: transform .5s var(--ease); }
+  .modal.sheetable.show .modal-dialog { transform: none; }
+  .sheet-grip { display: block; position: sticky; top: 0; z-index: 6; height: 22px; margin-bottom: -22px; pointer-events: none; }
+  .sheet-grip::before {
+    content: ""; display: block; width: 44px; height: 5px; margin: 8px auto 0; border-radius: 999px;
+    background: color-mix(in srgb, var(--bt-fg) 38%, transparent); box-shadow: 0 1px 6px rgba(0, 0, 0, .35);
+  }
+}
+
+/* ---------------------- 17 · FICHE : COMPTEUR, PARTAGE ------------- */
+.pdp-count {
+  position: absolute; z-index: 4; right: 1rem; bottom: 1rem; display: none;
+  padding: .32rem .7rem; border-radius: 999px; font-size: .7rem; font-weight: 800; letter-spacing: .08em;
+  color: #fff; background: rgba(7, 18, 48, .55); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+.pdp-count[hidden] { display: none !important; }
+@media (hover: none), (max-width: 767.98px) { .pdp-count { display: block; } }
+.pdp-share {
+  position: absolute; z-index: 4; top: 1rem; right: 1rem; width: 44px; height: 44px;
+  display: grid; place-items: center; border-radius: 14px; cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, .35); color: var(--bt-fg);
+  background: var(--bt-glass); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  transition: transform .35s var(--ease-back), background .3s, color .3s;
+}
+.pdp-share:hover { background: var(--grad-brand); color: #fff; transform: translateY(-2px) rotate(-6deg); }
+.pdp-share:active { transform: scale(.9); }
+
+@media (prefers-reduced-motion: reduce) {
+  .m-nav, .m-nav .tap > i, .m-badge.pop { animation: none; }
+  .modal.sheetable.fade .modal-dialog { transition: none; }
+}

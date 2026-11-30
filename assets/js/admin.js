@@ -1127,11 +1127,6 @@ function invoiceHtml(o) {
         </div>
       </div>
 
-      <section class="inv-sign">
-        <div><span>Remis par</span></div>
-        <div><span>Reçu en bon état — signature du client</span></div>
-      </section>
-
       <footer class="inv-foot"><span>BE_TEECH</span> Merci pour votre confiance</footer>
     </article>`;
 }
