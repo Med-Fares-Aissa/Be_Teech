@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="assets/vendor/bootstrap/bootstrap.min.css">
 <link rel="stylesheet" href="assets/vendor/bootstrap-icons/bootstrap-icons.min.css">
 <link rel="stylesheet" href="assets/css/fonts.css">
-<link rel="stylesheet" href="assets/css/admin.css?v=29">
+<link rel="stylesheet" href="assets/css/admin.css?v=31">
 </head>
 <body>
 
@@ -732,6 +732,28 @@
   </div>
 </div>
 
+<!-- ================ MODALE BON DE LIVRAISON ============== -->
+<div class="modal fade" id="invoiceModal" tabindex="-1" aria-labelledby="invoiceTitle" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+    <div class="modal-content">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">Aperçu avant impression</div>
+          <h2 class="display-font fs-5 mb-0 mt-1" id="invoiceTitle">Bon de livraison</h2>
+        </div>
+        <button class="icon-btn ms-auto" type="button" data-bs-dismiss="modal" aria-label="Fermer"><i class="bi bi-x-lg"></i></button>
+      </div>
+      <div class="panel-body">
+        <div class="inv-paper" id="invoiceSheet"></div>
+        <div class="form-actions mt-3">
+          <button class="btn-bt flex-grow-1" type="button" id="invoicePrintBtn"><i class="bi bi-printer"></i> Imprimer / Enregistrer en PDF</button>
+          <button class="btn-bt btn-ghost" type="button" data-bs-dismiss="modal">Fermer</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- =================== MODALE UNIVERS ==================== -->
 <div class="modal fade" id="catModal" tabindex="-1" aria-labelledby="catTitle" aria-hidden="true">
   <div class="modal-dialog modal-lg modal-dialog-centered modal-fullscreen-sm-down">
@@ -978,11 +1000,12 @@
 
 <div class="toast-container position-fixed bottom-0 end-0 p-3" id="toasts" style="z-index:1090"></div>
 
+<div id="invoicePrint" aria-hidden="true"></div>
 <script src="assets/vendor/bootstrap/bootstrap.bundle.min.js"></script>
 <script src="assets/js/data.js?v=24"></script>
 <script src="assets/js/firebase-config.js?v=22"></script>
 <script src="assets/js/firebase-api.js?v=22"></script>
-<script src="assets/js/admin.js?v=29"></script>
+<script src="assets/js/admin.js?v=31"></script>
 <script src="assets/js/admin-plus.js?v=2"></script>
 </body>
 </html>

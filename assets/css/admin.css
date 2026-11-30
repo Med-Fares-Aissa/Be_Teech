@@ -1618,3 +1618,79 @@ body.sheet-open { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .p-preview, .p-preview::after, .shape-pick.on svg { animation: none !important; }
 }
+
+/* ================ 17 · BON DE LIVRAISON (noir et blanc) ============= */
+/* Fraunces pour les titres, Plus Jakarta Sans pour le texte : deux
+   polices déjà embarquées, donc identiques à l'écran et à l'impression. */
+.inv-paper { background: #fff; color: #000; border-radius: 4px; padding: 2.2rem 2.4rem; box-shadow: 0 18px 40px rgba(0,0,0,.28); overflow-x: auto; }
+.inv {
+  --serif: "Fraunces", Georgia, "Times New Roman", serif;
+  --sans: "Plus Jakarta Sans", "Helvetica Neue", Arial, sans-serif;
+  font-family: var(--sans); color: #000; background: #fff; font-size: 12px; line-height: 1.55;
+  max-width: 760px; margin: 0 auto; font-variant-numeric: tabular-nums;
+}
+.inv * { color: #000; }
+.inv-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 1.5rem; padding-bottom: 18px; border-bottom: 1px solid #000; position: relative; }
+.inv-head::after { content: ""; position: absolute; left: 0; right: 0; bottom: -4px; border-bottom: .5px solid #000; }
+.inv-brand { font-family: var(--serif); font-size: 34px; font-weight: 600; letter-spacing: .18em; line-height: 1; }
+.inv-brand span { font-weight: 300; }
+.inv-title { text-align: right; }
+.inv-title h1 { margin: 0; font-family: var(--serif); font-style: italic; font-weight: 400; font-size: 25px; line-height: 1.1; }
+.inv-no { margin: 7px 0 0; font-size: 9.5px; font-weight: 600; letter-spacing: .22em; text-transform: uppercase; }
+
+.inv-meta { display: grid; grid-template-columns: 1.4fr 1fr; gap: 32px; margin: 32px 0 28px; }
+.inv h2, .inv dt, .inv-table th, .inv-sign span, .inv-total span:first-child {
+  font-family: var(--sans); font-size: 8.5px; font-weight: 700; letter-spacing: .24em; text-transform: uppercase;
+}
+.inv-client h2 { margin: 0 0 10px; padding-bottom: 6px; border-bottom: .5px solid #000; }
+.inv-client p { margin: 0 0 2px; }
+.inv-client .inv-name { font-family: var(--serif); font-size: 19px; font-weight: 500; margin-bottom: 6px; line-height: 1.25; }
+.inv-facts { margin: 0; }
+.inv-facts div { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: .5px solid #000; }
+.inv-facts div:first-child { border-top: .5px solid #000; }
+.inv-facts dt { align-self: center; }
+.inv-facts dd { margin: 0; font-weight: 600; text-align: right; }
+
+.inv-table { width: 100%; border-collapse: collapse; }
+.inv-table th { padding: 9px 8px; text-align: left; border-top: 1px solid #000; border-bottom: 1px solid #000; }
+.inv-table td { padding: 12px 8px; border-bottom: .5px solid #000; vertical-align: top; }
+.inv-table tbody tr:last-child td { border-bottom: 1px solid #000; }
+.inv-item { font-weight: 600; font-size: 12.5px; }
+.inv-table td small { display: block; margin-top: 2px; font-family: var(--serif); font-style: italic; font-size: 10.5px; }
+.inv-table .n { width: 36px; font-size: 10px; letter-spacing: .08em; }
+.inv-table .r { text-align: right; white-space: nowrap; }
+.inv-table .strong { font-weight: 700; }
+.inv-table .c { text-align: center; font-style: italic; }
+
+.inv-bottom { display: grid; grid-template-columns: 1fr 250px; gap: 32px; align-items: start; margin-top: 18px; }
+.inv-words { margin: 4px 0 0; font-family: var(--serif); font-size: 12.5px; line-height: 1.6; }
+.inv-words em { font-weight: 500; }
+.inv-sum div { display: flex; justify-content: space-between; padding: 5px 0; }
+.inv-sum .inv-total { margin-top: 8px; padding: 10px 0; border-top: 1px solid #000; border-bottom: 1px solid #000; align-items: baseline; }
+.inv-total span:last-child { font-family: var(--serif); font-size: 22px; font-weight: 600; }
+
+.inv-sign { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; margin-top: 42px; }
+.inv-sign div { height: 84px; border: .5px solid #000; padding: 8px 10px; }
+
+.inv-foot { margin-top: 40px; display: flex; align-items: center; gap: 14px; font-family: var(--serif); font-style: italic; font-size: 11px; }
+.inv-foot::before, .inv-foot::after { content: ""; flex: 1; border-top: .5px solid #000; }
+.inv-foot span { font-style: normal; font-weight: 600; letter-spacing: .2em; font-size: 9px; }
+
+@media screen and (max-width: 575.98px) {
+  .inv-paper { padding: 1.2rem; }
+  .inv-head { flex-direction: column; align-items: flex-start; }
+  .inv-title { text-align: left; }
+  .inv-meta, .inv-bottom, .inv-sign { grid-template-columns: 1fr; gap: 18px; }
+}
+.btn-invoice i { transition: transform .4s var(--ease-back); }
+.btn-invoice:hover i { transform: rotate(-8deg) scale(1.15); }
+
+#invoicePrint { display: none; }
+@media print {
+  @page { size: A4; margin: 16mm 15mm; }
+  body.printing-invoice { background: #fff !important; }
+  body.printing-invoice > *:not(#invoicePrint) { display: none !important; }
+  body.printing-invoice #invoicePrint { display: block !important; }
+  body.printing-invoice .inv { max-width: none; }
+  .inv-table tr, .inv-sign { break-inside: avoid; }
+}

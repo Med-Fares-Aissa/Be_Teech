@@ -832,6 +832,9 @@ function orderDetail(o, { archived = false } = {}) {
           <div class="line-item"><strong>Total</strong><strong>${money(num(o.total))}</strong></div>
         </div>
         <div class="detail-actions">
+          <button class="btn-bt btn-sm-bt btn-invoice" type="button" data-invoice="${esc(o._id)}">
+            <i class="bi bi-receipt"></i> Bon de livraison
+          </button>
           <button class="btn-bt btn-sm-bt" type="button" data-edit-order="${esc(o._id)}">
             <i class="bi bi-pencil"></i> Modifier la commande
           </button>
@@ -879,6 +882,8 @@ function renderOrders() {
         <td data-label="Statut">${statusSelect(ORDER_STATUS, o.status, `data-order-status="${esc(o._id)}"`)}</td>
         <td class="acts">
           ${nextBtn(o, "in-acts")}
+          <button class="icon-btn sm" type="button" data-invoice="${esc(o._id)}"
+                  aria-label="Bon de livraison" title="Bon de livraison"><i class="bi bi-receipt"></i></button>
           <button class="icon-btn sm" type="button" data-open-order="${esc(o._id)}"
                   aria-label="Détails" aria-expanded="${state.openOrder === o._id}">
             <i class="bi bi-chevron-${state.openOrder === o._id ? "up" : "down"}"></i>
@@ -1009,6 +1014,160 @@ $("#exportOrders").addEventListener("click", () => {
   ]));
   toast(`${plural(rows.length, "commande")} exportée${rows.length > 1 ? "s" : ""}`, "bi-download");
 });
+
+/* ===================== 05a · BON DE LIVRAISON ====================== */
+/* Bon de livraison A4 en noir et blanc : la marque seule (sans coordonnées de
+   l'atelier), le client, les articles et le montant en toutes lettres.
+   « Imprimer » passe par la boîte d'impression du navigateur, qui sait
+   aussi enregistrer en PDF — aucun serveur nécessaire.               */
+const invoiceModalEl = $("#invoiceModal");
+const invoiceModal = invoiceModalEl ? new bootstrap.Modal(invoiceModalEl) : null;
+let invoiceOrder = null;
+
+const UNITS = ["zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix",
+  "onze", "douze", "treize", "quatorze", "quinze", "seize", "dix-sept", "dix-huit", "dix-neuf"];
+const TENS = ["", "", "vingt", "trente", "quarante", "cinquante", "soixante", "soixante", "quatre-vingt", "quatre-vingt"];
+
+function under100(n) {
+  if (n < 20) return UNITS[n];
+  const t = Math.floor(n / 10), u = n % 10;
+  if (t === 7 || t === 9) return `${TENS[t]}${u === 1 && t === 7 ? "-et-" : "-"}${UNITS[10 + u]}`;
+  if (u === 0) return t === 8 ? "quatre-vingts" : TENS[t];
+  return `${TENS[t]}${u === 1 && t !== 8 ? "-et-" : "-"}${UNITS[u]}`;
+}
+function under1000(n) {
+  const h = Math.floor(n / 100), r = n % 100;
+  const head = h === 0 ? "" : h === 1 ? "cent" : `${UNITS[h]}-cent${r === 0 ? "s" : ""}`;
+  return [head, r || !head ? under100(r) : ""].filter(Boolean).join("-");
+}
+/* Orthographe rectifiée (traits d'union partout). */
+function frWords(n) {
+  n = Math.floor(Math.abs(n));
+  if (n < 1000) return under1000(n);
+  const parts = [];
+  [[1e9, "milliard"], [1e6, "million"], [1e3, "mille"]].forEach(([size, word]) => {
+    const q = Math.floor(n / size);
+    if (!q) return;
+    n %= size;
+    if (word === "mille") parts.push(q === 1 ? "mille" : `${under1000(q).replace(/(cent|vingt)s$/, "$1")}-mille`);
+    else parts.push(`${frWords(q)}-${word}${q > 1 ? "s" : ""}`);
+  });
+  if (n) parts.push(under1000(n));
+  return parts.join("-");
+}
+function amountInWords(total) {
+  const millimes = Math.round(num(total) * 1000);
+  const dt = Math.floor(millimes / 1000), mm = millimes % 1000;
+  const txt = `${frWords(dt)} dinar${dt > 1 ? "s" : ""}`;
+  return mm ? `${txt} et ${frWords(mm)} millime${mm > 1 ? "s" : ""}` : txt;
+}
+
+const invoiceNo = (o) => `BL-${String(o.ref || o._id || "").replace(/^(BT|DV)-/i, "")}`;
+const fmtDay = (iso) => {
+  const d = new Date(iso);
+  return isNaN(d) ? "—" : d.toLocaleDateString("fr-FR", { day: "2-digit", month: "long", year: "numeric" });
+};
+
+function invoiceHtml(o) {
+  const c = o.customer || {};
+  const items = itemsOf(o);
+  const rows = items.map((i, k) => {
+    const qty = num(i.qty) || 1;
+    const line = num(i.line) || num(i.price) * qty;
+    const unit = num(i.price) || line / qty;
+    return `<tr>
+        <td class="n">${String(k + 1).padStart(2, "0")}</td>
+        <td><span class="inv-item">${esc(i.name || "Article")}</span>${hasSocle(i) && i.socle ? `<small>Socle · ${esc(socleName(i.socle))}</small>` : ""}</td>
+        <td class="r">${qty}</td>
+        <td class="r">${money(round2(unit))}</td>
+        <td class="r strong">${money(round2(line))}</td>
+      </tr>`;
+  }).join("") || `<tr><td colspan="5" class="c">Aucun article.</td></tr>`;
+  const subtotal = num(o.subtotal) || items.reduce((a, i) => a + (num(i.line) || num(i.price) * num(i.qty)), 0);
+  const shipping = num(o.shipping);
+  const total = num(o.total) || subtotal + shipping;
+  const pieces = items.reduce((a, i) => a + (num(i.qty) || 1), 0);
+
+  return `<article class="inv">
+      <header class="inv-head">
+        <div class="inv-brand">BE<span>_</span>TEECH</div>
+        <div class="inv-title">
+          <h1>Bon de livraison</h1>
+          <p class="inv-no">N° ${esc(invoiceNo(o))}</p>
+        </div>
+      </header>
+
+      <section class="inv-meta">
+        <div class="inv-client">
+          <h2>Destinataire</h2>
+          <p class="inv-name">${esc(c.name || "—")}</p>
+          <p>${esc(c.addr || "—")}</p>
+          <p>${esc(c.phone || "—")}</p>
+        </div>
+        <dl class="inv-facts">
+          <div><dt>Date</dt><dd>${esc(fmtDay(new Date()))}</dd></div>
+          <div><dt>Commande</dt><dd>${esc(o.ref || "—")}</dd></div>
+          <div><dt>Passée le</dt><dd>${esc(fmtDay(o.createdAt))}</dd></div>
+          <div><dt>Colis</dt><dd>${plural(pieces, "article")}</dd></div>
+        </dl>
+      </section>
+
+      <table class="inv-table">
+        <thead><tr><th class="n">N°</th><th>Désignation</th><th class="r">Qté</th><th class="r">Prix unitaire</th><th class="r">Montant</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+
+      <div class="inv-bottom">
+        <p class="inv-words">Arrêté le présent bon de livraison à la somme de
+          <em>${esc(amountInWords(total))}</em>, à régler à la livraison.</p>
+        <div class="inv-sum">
+          <div><span>Sous-total</span><span>${money(round2(subtotal))}</span></div>
+          <div><span>Livraison</span><span>${shipping ? money(round2(shipping)) : "Offerte"}</span></div>
+          <div class="inv-total"><span>Net à payer</span><span>${money(round2(total))}</span></div>
+        </div>
+      </div>
+
+      <section class="inv-sign">
+        <div><span>Remis par</span></div>
+        <div><span>Reçu en bon état — signature du client</span></div>
+      </section>
+
+      <footer class="inv-foot"><span>BE_TEECH</span> Merci pour votre confiance</footer>
+    </article>`;
+}
+
+function openInvoice(id) {
+  const o = findOrder(id);
+  if (!o || !invoiceModal) { toast("Commande introuvable", "bi-exclamation-triangle"); return; }
+  invoiceOrder = o;
+  $("#invoiceTitle").textContent = `Bon de livraison ${invoiceNo(o)}`;
+  $("#invoiceSheet").innerHTML = invoiceHtml(o);
+  invoiceModal.show();
+}
+
+function printInvoice() {
+  if (!invoiceOrder) return;
+  const root = $("#invoicePrint");
+  root.innerHTML = invoiceHtml(invoiceOrder);
+  const title = document.title;
+  /* Le titre devient le nom proposé pour le PDF. */
+  document.title = `Bon de livraison ${invoiceNo(invoiceOrder)} - ${invoiceOrder.customer?.name || "BE_TEECH"}`;
+  document.body.classList.add("printing-invoice");
+  const done = () => {
+    document.body.classList.remove("printing-invoice");
+    document.title = title;
+    root.innerHTML = "";
+    window.removeEventListener("afterprint", done);
+  };
+  window.addEventListener("afterprint", done);
+  window.print();
+}
+
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-invoice]");
+  if (btn) openInvoice(btn.dataset.invoice);
+});
+$("#invoicePrintBtn")?.addEventListener("click", printInvoice);
 
 /* ================== 05b · SAISIE D'UNE COMMANDE ===================== */
 /* Enregistrer ou corriger une commande à la main (atelier, salon,
