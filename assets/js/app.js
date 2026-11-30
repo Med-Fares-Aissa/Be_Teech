@@ -1308,16 +1308,40 @@
     main.insertAdjacentHTML("beforeend",
       `<span class="pdp-count" id="pdpCount" hidden></span>
        <button class="pdp-share" id="pdpShare" type="button" aria-label="Partager ce modèle"><i class="bi bi-share"></i></button>`);
-    const paint = (i) => {
-      state.frame = Math.min(i, frames.length - 1);
-      main.querySelector(":scope > svg, :scope > .product-shot")?.remove();
-      main.insertAdjacentHTML("afterbegin", frames[state.frame]);
+    const shotEl = () => main.querySelector(":scope > svg, :scope > .product-shot");
+    /* Apparition fluide : la photo glisse dans le sens de la navigation,
+       ou se dévoile d'un flou doux ; elle attend d'être chargée.      */
+    const reveal = (el, dir) => {
+      if (!el || reduceMotion) return;
+      const run = () => {
+        el.style.opacity = "";
+        main.classList.remove("sheen"); void main.offsetWidth; main.classList.add("sheen");
+        const from = dir
+          ? { transform: `translateX(${dir * 26}%) scale(.94)`, opacity: 0, filter: "blur(8px)" }
+          : { transform: "scale(1.07)", opacity: 0, filter: "blur(14px)" };
+        el.animate([from, { transform: "none", opacity: 1, filter: "blur(0)" }],
+          { duration: dir ? 560 : 820, easing: "cubic-bezier(.22,1,.36,1)" });
+      };
+      if (el.tagName === "IMG" && !el.complete) {
+        el.style.opacity = "0";
+        el.addEventListener("load", run, { once: true });
+        el.addEventListener("error", () => { el.style.opacity = ""; }, { once: true });
+      } else run();
+    };
+    const paint = (i, dir = 0) => {
+      state.frame = Math.max(0, Math.min(i, frames.length - 1));
+      if (main.dataset.shown !== frames[state.frame] || !shotEl()) {
+        main.dataset.shown = frames[state.frame];
+        shotEl()?.remove();
+        main.insertAdjacentHTML("afterbegin", frames[state.frame]);
+        reveal(shotEl(), dir);
+      }
       $$("#pdpThumbs .pdp-thumb").forEach((t, j) => t.classList.toggle("active", state.frame === j));
       const count = $("#pdpCount");
       if (count) { count.textContent = `${state.frame + 1} / ${frames.length}`; count.hidden = frames.length < 2; }
     };
     const paintAll = () => {
-      $("#pdpThumbs").innerHTML = frames.map((f, i) => `<div class="pdp-thumb" data-frame="${i}">${f}</div>`).join("");
+      $("#pdpThumbs").innerHTML = frames.map((f, i) => `<div class="pdp-thumb" data-frame="${i}" style="--i:${i}">${f}</div>`).join("");
       paint(state.frame);
     };
     paintAll();
@@ -1355,7 +1379,7 @@
 
     $("#pdpThumbs").addEventListener("click", (e) => {
       const t = e.target.closest("[data-frame]");
-      if (t) paint(+t.dataset.frame);
+      if (t) paint(+t.dataset.frame, Math.sign(+t.dataset.frame - state.frame));
     });
 
     /* Hover zoom */
@@ -1371,31 +1395,22 @@
       main.addEventListener("mouseleave", () => main.classList.remove("zoomed"));
     }
 
-    /* Essai de la lumière sur la fiche : sans photo, chaque teinte est
-       une vue de la galerie ; avec photos, un halo coloré les baigne. */
     remember(p.id);
-    const pdpLedHost = $("#pdpLeds");
-    const pdpLed = pdpLedHost ? ledController(pdpLedHost, (i) => {
-      $("#pdpLedName").textContent = i == null ? "" : LED[i].n;
-      if (shotsOf(p).length) { tintMedia(main, i); return; }
-      tintMedia(main, null);
-      if (i != null && isLamp(p)) paint(i);
-    }) : null;
-    $("#pdpThumbs").addEventListener("click", () => pdpLed?.stop());
 
     /* Au doigt : on balaie la photo pour passer à la suivante. */
     let sx = null, sy = 0;
     const slide = (dir) => {
-      pdpLed?.stop();
-      paint((state.frame + dir + frames.length) % frames.length);
-      const el = main.querySelector(":scope > svg, :scope > .product-shot");
-      if (el && !reduceMotion) {
-        el.animate([{ transform: `translateX(${dir * 32}%) scale(.96)`, opacity: 0 }, { transform: "none", opacity: 1 }],
-          { duration: 440, easing: "cubic-bezier(.22,1,.36,1)" });
-      }
+      paint((state.frame + dir + frames.length) % frames.length, dir);
       $(`#pdpThumbs [data-frame="${state.frame}"]`)?.scrollIntoView({ block: "nearest", inline: "center", behavior: reduceMotion ? "auto" : "smooth" });
       if (navigator.vibrate) navigator.vibrate(8);
     };
+    /* Au clavier : les flèches parcourent les photos. */
+    addEventListener("keydown", (e) => {
+      if (frames.length < 2 || document.body.classList.contains("modal-open")) return;
+      if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+      if (e.key === "ArrowRight") slide(1);
+      else if (e.key === "ArrowLeft") slide(-1);
+    });
     main.addEventListener("touchstart", (e) => {
       if (e.touches.length !== 1) { sx = null; return; }
       sx = e.touches[0].clientX; sy = e.touches[0].clientY;

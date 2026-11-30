@@ -635,14 +635,12 @@ function productShot(p, opts = {}) {
   return shotHtml(shots[Math.min(opts.frame || 0, shots.length - 1)], p.name);
 }
 
-/* Le socle est RGB : faute de photos, la galerie déroule la palette
-   pour la montrer — ce n'est plus un choix mais une démonstration.
-   Un article sans socle n'a qu'une vue.                              */
+/* Les photos d'atelier sont montrées telles quelles, sans filtre de
+   couleur. Faute de photo, une seule illustration de la lampe.      */
 function productGallery(p, socle) {
   const shots = shotsOf(p);
   if (shots.length) return shots.map((s) => shotHtml(s, p.name));
-  if (!isLamp(p)) return [productArt(p)];
-  return LED_HEX.map((c) => productArt(p, { solid: c, socle }));
+  return [isLamp(p) ? productArt(p, { socle }) : productArt(p)];
 }
 
 function sceneArt(s) {
