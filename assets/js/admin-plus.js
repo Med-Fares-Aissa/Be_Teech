@@ -20,7 +20,9 @@
 
   /* ---------------------------------- 1 · ALERTES NOUVELLES VENTES -- */
   const ALERT_KEY = "beteech.admin.alerts";
-  let alertsOn = localStorage.getItem(ALERT_KEY) !== "off";
+  let alertsOn = true;
+  try { alertsOn = localStorage.getItem(ALERT_KEY) !== "off"; }
+  catch (err) { console.warn("Préférence des alertes de vente indisponible :", err); }
   const seen = { orders: null, quotes: null };
   let unread = 0;
   const baseTitle = document.title;
@@ -31,18 +33,30 @@
   bell.id = "alertBtn";
   const paintBell = () => {
     bell.innerHTML = `<i class="bi bi-bell${alertsOn ? "-fill" : "-slash"}"></i>`;
-    bell.title = alertsOn ? "Alertes sonores activées" : "Alertes sonores coupées";
+    bell.title = `Commandes et devis : alertes ${alertsOn ? "activées" : "coupées"}`;
     bell.setAttribute("aria-label", bell.title);
     bell.setAttribute("aria-pressed", String(alertsOn));
   };
   paintBell();
   $("#refreshBtn")?.before(bell);
-  bell.addEventListener("click", () => {
+  bell.addEventListener("click", async () => {
     alertsOn = !alertsOn;
-    localStorage.setItem(ALERT_KEY, alertsOn ? "on" : "off");
+    try { localStorage.setItem(ALERT_KEY, alertsOn ? "on" : "off"); }
+    catch { adm.toast("Réglage de vente conservé pour cette page uniquement.", "bi-exclamation-triangle"); }
     paintBell();
-    adm.toast(alertsOn ? "Alertes activées : son + notification" : "Alertes coupées", alertsOn ? "bi-bell-fill" : "bi-bell-slash");
-    if (alertsOn) { chime(); if ("Notification" in window && Notification.permission === "default") Notification.requestPermission(); }
+    adm.toast(bell.title, alertsOn ? "bi-bell-fill" : "bi-bell-slash");
+    if (!alertsOn) { unread = 0; paintTitle(); return; }
+    chime();
+    if ("Notification" in window && Notification.permission === "default") {
+      try { await Notification.requestPermission(); }
+      catch (err) { console.warn("Notifications système indisponibles :", err); }
+    }
+  });
+  addEventListener("storage", (e) => {
+    if (e.key !== ALERT_KEY && e.key !== null) return;
+    alertsOn = e.newValue !== "off";
+    if (!alertsOn) { unread = 0; paintTitle(); }
+    paintBell();
   });
 
   let audio = null;
@@ -69,6 +83,7 @@
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { unread = 0; paintTitle(); } });
 
   function announce(kind, item) {
+    if (!alertsOn || !signedIn()) return;
     const isOrder = kind === "orders";
     const who = isOrder ? item.customer?.name : item.name;
     const msg = isOrder
@@ -78,7 +93,6 @@
     const badge = $(isOrder ? "#navOrders" : "#navQuotes");
     badge?.classList.remove("ping"); void badge?.offsetWidth; badge?.classList.add("ping");
     if (document.hidden) { unread++; paintTitle(); }
-    if (!alertsOn) return;
     chime();
     if (document.hidden && "Notification" in window && Notification.permission === "granted") {
       try {
@@ -99,13 +113,17 @@
 
   addEventListener("bt:admin-orders", (e) => { orders = e.detail; diff("orders", orders); firstPaint(); });
   addEventListener("bt:admin-quotes", (e) => { quotes = e.detail; diff("quotes", quotes); });
-  addEventListener("bt:admin-signout", () => { seen.orders = seen.quotes = null; orders = []; quotes = []; counted = false; });
+  addEventListener("bt:admin-signout", () => {
+    seen.orders = seen.quotes = null;
+    orders = []; quotes = []; counted = false;
+    unread = 0; paintTitle();
+  });
 
   /* ------------------------------------- 2 · COMPTEURS ANIMÉS ------- */
   let counted = false;
   function countUp(root = document) {
     if (reduceMotion) return;
-    $$(".view:not([hidden]) .kpi .val", root).forEach((el, k) => {
+    $$(".view:not([hidden]):not(#view-stock) .kpi .val", root).forEach((el, k) => {
       const txt = el.textContent;
       const m = txt.match(/-?\d(?:[\d.,]|[\s\u202f\u00a0](?=\d))*/);
       if (!m) return;
@@ -158,7 +176,8 @@
     { group: "Actions", icon: "bi-download", label: "Exporter les commandes (CSV)", sub: "Compatible Excel", run: click("#exportOrders", "orders") },
     { group: "Actions", icon: "bi-arrow-clockwise", label: "Relancer le flux temps réel", run: click("#refreshBtn") },
     { group: "Actions", icon: "bi-circle-half", label: "Changer de thème", run: click("#themeBtn") },
-    { group: "Actions", icon: "bi-bell", label: "Activer / couper les alertes", run: () => bell.click() },
+    { group: "Actions", icon: "bi-sliders2", label: "Régler les alertes de stock", run: click("#stockSettings", "stock") },
+    { group: "Actions", icon: "bi-bell", label: "Activer / couper les alertes de commandes et devis", run: () => bell.click() },
     { group: "Actions", icon: "bi-shop", label: "Ouvrir la boutique", sub: "Nouvel onglet", run: () => open("index.html", "_blank") }
   ];
 
@@ -417,7 +436,7 @@
       <div class="more-tools">
         <button type="button" data-more-act="search"><i class="bi bi-search"></i>Rechercher</button>
         <button type="button" data-more-act="theme"><i class="bi bi-${dark ? "sun" : "moon-stars"}"></i>${dark ? "Mode clair" : "Mode sombre"}</button>
-        <button type="button" data-more-act="alerts"><i class="bi bi-bell${alertsOn ? "-fill" : "-slash"}"></i>${alertsOn ? "Alertes on" : "Alertes off"}</button>
+        <button type="button" data-more-act="alerts" aria-pressed="${alertsOn}"><i class="bi bi-bell${alertsOn ? "-fill" : "-slash"}"></i>Alertes ventes</button>
         <button type="button" data-more-act="refresh"><i class="bi bi-arrow-clockwise"></i>Actualiser</button>
         <a href="index.html" data-more-act="shop"><i class="bi bi-shop"></i>Boutique</a>
         <button type="button" data-more-act="out" class="danger"><i class="bi bi-box-arrow-right"></i>Déconnexion</button>

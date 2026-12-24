@@ -16,8 +16,11 @@
 
   /* ----------------------------------------------------- 0 · BOOT --- */
   const bootDone = () => document.body.classList.add("loaded");
-  addEventListener("load", () => setTimeout(bootDone, 950));
-  setTimeout(bootDone, 4000); // safety net
+  if (reduceMotion) bootDone();
+  else {
+    addEventListener("load", () => setTimeout(bootDone, 950));
+    setTimeout(bootDone, 4000); // safety net
+  }
 
   /* ---------------------------------------------------- 1 · THEME --- */
   const THEME_KEY = "beteech.theme";
@@ -358,6 +361,17 @@
      portent pas (clé de ligne « id| »).                            */
   const pickSocle = (p, socle) => (isLamp(p) ? socleOf(socle || firstSocle()).key : "");
   const socleLabel = (p, socle) => (isLamp(p) ? `socle ${socleName(socle).toLowerCase()}` : "");
+  const soldOut = (p) => isLamp(p) && !hasAvailableSocle();
+  const iconLabel = (p) => `<i class="bi bi-${productIcon(p)}" aria-hidden="true"></i> ${esc(p.cat)}`;
+
+  /* Un panier enregistré peut contenir une finition épuisée depuis.
+     Ne jamais remplacer la finition choisie dans une commande. */
+  function lineIssue(line) {
+    const p = findProduct(line.id);
+    if (!p || p.hidden) return "Article indisponible au catalogue";
+    if (!isLamp(p) || socleReady(socleOf(line.socle).key)) return "";
+    return soldOut(p) ? "Toutes les finitions sont épuisées" : `Socle ${socleName(line.socle)} épuisé`;
+  }
 
   /* Paniers enregistrés avant le socle unique et les finitions : on
      recompose la clé de ligne, et les doublons fusionnent.          */
@@ -395,6 +409,7 @@
   function renderCart() {
     const box = $("#cartLines");
     if (!box) return;
+    $("#checkoutBtn").disabled = !store.cart.length || store.cart.some(lineIssue);
 
     if (!store.cart.length) {
       box.innerHTML = `<div class="empty-cart">
@@ -407,23 +422,31 @@
     } else {
       box.innerHTML = store.cart.map((l, i) => {
         const p = findProduct(l.id);
+        const issue = lineIssue(l);
+        const remove = `<button class="btn p-0 text-muted-bt" data-remove="${esc(l.key)}" aria-label="Retirer du panier"><i class="bi bi-x-lg"></i></button>`;
+        if (!p) return `<div class="cart-line justify-content-between"><span>${esc(l.id)} · ${issue}</span>${remove}</div>`;
+        const alternatives = issue && !p.hidden && !soldOut(p) ? SOCLES.filter((s) => socleReady(s.key)) : [];
         return `<div class="cart-line" style="animation-delay:${i * 60}ms">
             <div class="cart-thumb">${productShot(p, { socle: l.socle, still: true })}</div>
             <div class="flex-grow-1 min-w-0">
               <div class="d-flex justify-content-between gap-2">
                 <div class="overflow-hidden">
-                  <div class="product-cat">${[p.cat, socleLabel(p, l.socle)].filter(Boolean).join(" · ")}</div>
-                  <a class="product-name d-block text-truncate" style="font-size:1rem" href="product.html?id=${p.id}">${p.name}</a>
+                  <div class="product-cat">${esc([p.cat, socleLabel(p, l.socle)].filter(Boolean).join(" · "))}</div>
+                  <a class="product-name d-block text-truncate" style="font-size:1rem" href="product.html?id=${encodeURIComponent(p.id)}">${esc(p.name)}</a>
                 </div>
-                <button class="btn p-0 text-muted-bt" data-remove="${l.key}" aria-label="Remove"><i class="bi bi-x-lg"></i></button>
+                ${remove}
               </div>
-              <div class="d-flex justify-content-between align-items-center mt-2">
+              ${issue ? `<div class="stock-note">${esc(issue)}
+                ${alternatives.length ? `<select class="field-bt mt-2" data-replace-socle="${esc(l.key)}" aria-label="Nouvelle finition pour ${esc(p.name)}">
+                  <option value="">Autre finition…</option>${alternatives.map((s) => `<option value="${s.key}">${s.n}</option>`).join("")}
+                </select>` : ""}</div>` : ""}
+              <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-2">
                 <div class="qty">
-                  <button data-qty="-1" data-key="${l.key}" aria-label="Decrease"><i class="bi bi-dash"></i></button>
+                  <button data-qty="-1" data-key="${esc(l.key)}" aria-label="Diminuer la quantité"><i class="bi bi-dash"></i></button>
                   <span>${l.qty}</span>
-                  <button data-qty="1" data-key="${l.key}" aria-label="Increase"><i class="bi bi-plus"></i></button>
+                  <button data-qty="1" data-key="${esc(l.key)}" aria-label="Augmenter la quantité"><i class="bi bi-plus"></i></button>
                 </div>
-                <strong>${money(livePrice(p) * l.qty)}</strong>
+                <strong class="text-nowrap">${money(livePrice(p) * l.qty)}</strong>
               </div>
             </div>
           </div>`;
@@ -449,6 +472,22 @@
     renderBadges();
     dispatchEvent(new CustomEvent("bt:cart", { detail: { sub, free: FREE_SETUP, count: store.cart.length } }));
   }
+
+  $("#cartLines")?.addEventListener("change", (e) => {
+    const select = e.target.closest("[data-replace-socle]");
+    if (!select?.value || !socleReady(select.value)) return;
+    const line = store.cart.find((l) => l.key === select.dataset.replaceSocle);
+    if (!line) return;
+    const key = `${line.id}|${select.value}`;
+    const twin = store.cart.find((l) => l !== line && l.key === key);
+    if (twin) {
+      twin.qty += line.qty;
+      store.cart = store.cart.filter((l) => l !== line);
+    } else Object.assign(line, { key, socle: select.value });
+    store.save();
+    renderCart();
+    say(`Finition choisie : ${socleName(select.value)}`);
+  });
 
   $("#cartLines")?.addEventListener("click", (e) => {
     const rm = e.target.closest("[data-remove]");
@@ -488,8 +527,12 @@
 
   function addToCart(id, { socle, qty = 1, from = null, silent = false } = {}) {
     const p = findProduct(id);
-    if (!p) return;
     const sc = pickSocle(p, socle);
+    const issue = lineIssue({ id, socle: sc });
+    if (issue) {
+      if (!silent) say(issue, "bi-exclamation-circle");
+      return false;
+    }
     const key = `${id}|${sc}`;
     const line = store.cart.find((l) => l.key === key);
     if (line) line.qty += qty; else store.cart.push({ key, id, socle: sc, qty });
@@ -497,6 +540,7 @@
     renderCart();
     if (from) flyToCart(from, p, sc);
     if (!silent) say(`${[p.name, socleLabel(p, sc)].filter(Boolean).join(" · ")} ajouté à votre panier`);
+    return true;
   }
 
   function flyToCart(sourceEl, p, socle) {
@@ -555,10 +599,11 @@
   /* Trois matières, un seul prix. Celle que l'atelier n'a plus en
      magasin se désactive d'elle-même : on ne vend pas ce qu'on ne peut
      pas fabriquer aujourd'hui.                                        */
-  function socleChips(active, glow) {
+  function socleChips(active) {
     return SOCLES.map((s) => {
       const free = socleReady(s.key);
-      return `<button type="button" class="socle-btn${s.key === active ? " active" : ""}${free ? "" : " is-out"}"
+      const selected = free && s.key === active;
+      return `<button type="button" class="socle-btn${selected ? " active" : ""}${free ? "" : " is-out"}" aria-pressed="${selected}"
         data-socle="${s.key}"${free ? "" : ' disabled aria-disabled="true"'}
         title="${free ? s.hint : "Momentanément épuisé"}">
         <span class="socle-media">${socleArt(s.key)}</span>
@@ -568,15 +613,25 @@
     }).join("");
   }
 
+  function paintAvailability(prefix, p, previous, current) {
+    const out = soldOut(p);
+    $(`#${prefix}Add`).disabled = $(`#${prefix}Buy`).disabled = out || p.hidden;
+    $(`#${prefix}Availability`).textContent = out ? "Toutes les finitions sont momentanément épuisées."
+      : previous && current && previous !== current ? `${socleName(previous)} épuisé. Finition sélectionnée : ${socleName(current)}.` : "";
+  }
+
   /* L'atelier publie son magasin en direct : si la finition choisie vient
      de s'épuiser, on bascule sur la première encore disponible.        */
   addEventListener("bt:stock", (e) => {
     applySocleStock(e.detail);
-    const box = $("#qvSocles");
-    if (!box || !qvState || !qvState.socle) return;
-    if (!socleReady(qvState.socle)) qvState.socle = firstSocle();
-    box.innerHTML = socleChips(qvState.socle);
-    qvPaint();
+    $$("[data-card]").forEach((card) => {
+      const p = findProduct(card.dataset.card);
+      if (!p) return;
+      const out = soldOut(p);
+      card.classList.toggle("is-out", out);
+      $$("[data-add], [data-buy]", card).forEach((b) => { b.disabled = out; });
+    });
+    refreshPurchaseOptions();
   });
 
   /* ----------------------------------------------- 14 · QUICK VIEW -- */
@@ -592,8 +647,11 @@
     localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 10)));
   };
 
-  function qvPaint() {
+  function qvPaint(previous) {
     const p = findProduct(qvState.id);
+    if (!p) { qvModal.hide(); return; }
+    $("#qvCat").innerHTML = iconLabel(p);
+    paintAvailability("qv", p, previous, qvState.socle);
     const html = productShot(p, { socle: qvState.socle });
     const media = $("#qvMedia");
     /* Changer de socle ne relance pas l'apparition de la même photo. */
@@ -613,7 +671,6 @@
     remember(id);
     delete $("#qvMedia").dataset.shown;
 
-    $("#qvCat").textContent = p.cat;
     $("#qvName").textContent = p.name;
     $("#qvAr").textContent = p.ar;
     $("#qvStars").innerHTML = starHtml(p.rating);
@@ -634,6 +691,7 @@
     qvState.socle = b.dataset.socle;
     $("#qvSocles").innerHTML = socleChips(qvState.socle);
     qvPaint();
+    $("#qvSocles .active")?.focus({ preventScroll: true });
   });
 
   $("#qvAdd")?.addEventListener("click", () => {
@@ -653,6 +711,27 @@
   const coModalEl = $("#checkout");
   const coModal = coModalEl ? new bootstrap.Modal(coModalEl) : null;
   let coLines = [], coFromCart = false;
+  let submitting = false;
+
+  function checkAvailability(lines) {
+    const problem = lines.map(lineIssue).find(Boolean);
+    $("#coAvailability").textContent = problem ? `${problem}. Revenez ${coFromCart ? "au panier" : "à la fiche"} pour modifier votre choix.` : "";
+    $("#coForm [type=submit]").disabled = !!problem || submitting;
+    return !problem;
+  }
+
+  function refreshPurchaseOptions() {
+    if (store.cart.length) renderCart();
+    if (coLines.length) checkAvailability(coLines);
+    if (qvState && qvModalEl.classList.contains("show")) {
+      const prev = qvState.socle;
+      const p = findProduct(qvState.id);
+      qvState.socle = pickSocle(p, prev && socleReady(prev) ? prev : "");
+      $("#qvSocleBox").classList.toggle("d-none", !qvState.socle);
+      $("#qvSocles").innerHTML = qvState.socle ? socleChips(qvState.socle) : "";
+      qvPaint(prev);
+    }
+  }
 
   /* Nom et adresse en format libre : on vérifie seulement que c'est rempli. */
   const RULES = {
@@ -707,6 +786,7 @@
   function openCheckout(lines) {
     if (!coModal) return;
     if (!lines.length) { say("Votre panier est vide", "bi-bag"); return; }
+    if (!checkAvailability(lines)) { say($("#coAvailability").textContent, "bi-exclamation-circle"); return; }
     coLines = lines;
     renderCoSummary();
     $$("#coStep1 .co-err").forEach((e) => (e.textContent = ""));
@@ -736,6 +816,7 @@
 
   $("#coForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (submitting || !checkAvailability(coLines)) return;
 
     let first = null;
     for (const key in RULES) {
@@ -787,10 +868,10 @@
       source: location.pathname.endsWith("product.html") ? "fiche produit" : "boutique"
     };
 
-    const submitBtn = e.submitter;
-    if (submitBtn) submitBtn.disabled = true;
+    submitting = true;
+    $("#coForm [type=submit]").disabled = true;
     try { await window.BT_DB?.saveOrder(order); }
-    finally { if (submitBtn) submitBtn.disabled = false; }
+    finally { submitting = false; checkAvailability(coLines); }
 
     $("#coDoneName").textContent = data.name.split(" ")[0];
     $("#coDoneRef").textContent = ref;
@@ -935,39 +1016,40 @@
     const wished = store.wish.includes(p.id);
     const label = p.promo ? (p.promoLabel || `−${Math.round((1 - livePrice(p) / p.price) * 100)}%`) : p.badge;
     const badgeCls = p.promo ? "hot" : /^[-−]/.test(p.badge) ? "hot" : /nouveau/i.test(p.badge) ? "new" : "";
-    const badge = label ? `<span class="tag ${badgeCls}">${label}</span>` : "";
+    const badge = label ? `<span class="tag ${badgeCls}">${esc(label)}</span>` : "";
     const now = livePrice(p);
     const was = strikePrice(p);
+    const out = soldOut(p);
     return `
-    <div class="col-6 col-lg-4 col-xxl-3 product-col" data-cat="${p.cat}" data-price="${now}" data-rating="${p.rating}">
-      <article class="product-card" data-card="${p.id}">
-        <a class="product-media" href="product.html?id=${p.id}" aria-label="${p.name}">
+    <div class="col-6 col-lg-4 col-xxl-3 product-col" data-cat="${esc(p.cat)}" data-price="${now}" data-rating="${p.rating}">
+      <article class="product-card${out ? " is-out" : ""}" data-card="${esc(p.id)}">
+        <a class="product-media" href="product.html?id=${encodeURIComponent(p.id)}" aria-label="${esc(p.name)}">
           ${productShot(p)}
           ${productSigil(p)}
           <span class="shine"></span>
         </a>
-        <div class="tagline">${badge}<span class="tag">${p.cat}</span></div>
+        <div class="tagline"><span class="tag sold-out">Épuisé</span>${badge}<span class="tag">${esc(p.cat)}</span></div>
         <div class="quick-actions">
           <button data-wish="${p.id}" class="${wished ? "is-wished" : ""}" aria-label="Ajouter aux favoris"><i class="bi bi-heart${wished ? "-fill" : ""}"></i></button>
           <button data-qv="${p.id}" aria-label="Aperçu rapide"><i class="bi bi-eye"></i></button>
-          <button data-buy="${p.id}" aria-label="Commander maintenant"><i class="bi bi-lightning-charge"></i></button>
+          <button data-buy="${p.id}" aria-label="Commander maintenant"${out ? " disabled" : ""}><i class="bi bi-lightning-charge"></i></button>
         </div>
         <div class="media-cta">
-          <button class="btn-bt btn-glow" data-add="${p.id}" data-ripple><i class="bi bi-bag-plus"></i> Ajouter</button>
+          <button class="btn-bt btn-glow" data-add="${p.id}" data-ripple${out ? " disabled" : ""}><i class="bi bi-bag-plus"></i> Ajouter</button>
         </div>
         <div class="product-body">
           <div class="d-flex justify-content-between align-items-center">
-            <span class="product-cat">${p.cat}</span>
+            <span class="product-cat">${esc(p.cat)}</span>
             <span class="stars">${starHtml(p.rating)}</span>
           </div>
-          <a class="product-name" href="product.html?id=${p.id}">${p.name}</a>
-          <div class="product-ar">${p.ar}</div>
+          <a class="product-name" href="product.html?id=${encodeURIComponent(p.id)}">${esc(p.name)}</a>
+          <div class="product-ar">${esc(p.ar)}</div>
           <div class="d-flex justify-content-between align-items-center mt-auto pt-2">
             <span class="price">${money(now)}${was ? `<span class="old">${money(was)}</span>` : ""}</span>
             ${isLamp(p)
               ? `<span class="swatches" title="Socle RGB 7 couleurs">${[LED_HEX[0], LED_HEX[3], LED_HEX[6]].map((c) => `<i style="background:${c}"></i>`).join("")}</span>`
-              : `<span class="kind-ico" title="${p.cat}"><i class="bi bi-${roomIcon(p.cat)}"></i></span>`}
-            <button class="mini-add" type="button" data-add="${p.id}" aria-label="Ajouter ${p.name} au panier"><i class="bi bi-bag-plus"></i></button>
+              : `<span class="kind-ico" title="${esc(p.cat)}"><i class="bi bi-${productIcon(p)}"></i></span>`}
+            <button class="mini-add" type="button" data-add="${p.id}" aria-label="Ajouter ${esc(p.name)} au panier"${out ? " disabled" : ""}><i class="bi bi-bag-plus"></i></button>
           </div>
         </div>
       </article>
@@ -1006,25 +1088,25 @@
     function renderRooms() {
       $("#catGrid").innerHTML = ROOMS.map((r, i) => `
         <div class="col-6 col-lg-4 col-xl-3" data-reveal style="--rd:${i * 0.07}s">
-          <a class="cat-tile" href="#collection" data-cat-jump="${r.key}">
+          <a class="cat-tile" href="#collection" data-cat-jump="${esc(r.key)}">
             ${sceneArt(r)}
             <span class="cat-go"><i class="bi bi-arrow-up-right"></i></span>
             <div class="cat-body">
-              <div class="cat-ar ar">${r.ar}</div>
-              <h3>${r.key}</h3>
-              <span class="cat-count"><i class="bi bi-${r.lamp === false ? itemIconOf(r.icon).key : "lightbulb"}"></i><span data-room-count="${r.key}" data-room-kind="${r.lamp === false ? "other" : "lamp"}"></span></span>
+              <div class="cat-ar ar">${esc(r.ar)}</div>
+              <h3>${esc(r.key)}</h3>
+              <span class="cat-count"><span data-room-count="${esc(r.key)}" data-room-kind="${r.lamp === false ? "other" : "lamp"}"></span></span>
             </div>
           </a>
         </div>`).join("");
 
       $("#roomsTrack").innerHTML = ROOMS.map((r, i) => `
-        <a class="room-card" href="#collection" data-cat-jump="${r.key}">
+        <a class="room-card" href="#collection" data-cat-jump="${esc(r.key)}">
           ${sceneArt(r)}
           <span class="room-index">${String(i + 1).padStart(2, "0")}</span>
           <div class="room-body">
-            <div class="ar fs-5" style="opacity:.85">${r.ar}</div>
-            <h3>${r.key}</h3>
-            <p class="mb-0 small" style="color:rgba(225,238,255,.8)"><span data-room-count="${r.key}" data-room-kind="${r.lamp === false ? "other" : "lamp"}" data-room-long></span></p>
+            <div class="ar fs-5" style="opacity:.85">${esc(r.ar)}</div>
+            <h3>${esc(r.key)}</h3>
+            <p class="mb-0 small" style="color:rgba(225,238,255,.8)"><span data-room-count="${esc(r.key)}" data-room-kind="${r.lamp === false ? "other" : "lamp"}" data-room-long></span></p>
           </div>
         </a>`).join("");
       $$(".cat-tile", $("#catGrid")).forEach((tile) => bindTilt(tile, 4));
@@ -1070,7 +1152,7 @@
 
       /* Univers dans l'ordre de l'atelier, chacun avec son nombre
          d'articles ; lampes LED et autres articles sont regroupés. */
-      const count = {};
+      const count = Object.create(null);
       live.forEach((p) => { count[p.cat] = (count[p.cat] || 0) + 1; });
       const order = ROOMS.map((r) => r.key);
       const cats = Object.keys(count).sort((x, y) =>
@@ -1080,8 +1162,8 @@
       const mixed = lamps.length > 0 && items.length > 0;
 
       const chip = (c, icon, n) =>
-        `<button class="chip${c === active ? " active" : ""}" data-filter="${c}">` +
-        `${icon ? `<i class="bi bi-${icon}"></i>` : ""}<span>${c}</span><span class="chip-n">${n}</span></button>`;
+        `<button class="chip${c === active ? " active" : ""}" data-filter="${esc(c)}" aria-pressed="${c === active}">` +
+        `<i class="bi bi-${icon}" aria-hidden="true"></i><span>${esc(c)}</span><span class="chip-n">${n}</span></button>`;
       const group = (label, icon) =>
         `<span class="chip-group" role="presentation"><i class="bi bi-${icon}"></i>${label}</span>`;
 
@@ -1089,10 +1171,13 @@
       $("#filters").innerHTML =
         chip("Tout", "grid-3x3-gap", live.length) +
         (mixed ? group("Lampes LED", "lightbulb") : "") +
-        lamps.map((c) => chip(c, mixed ? "" : "lightbulb", count[c])).join("") +
+        lamps.map((c) => chip(c, roomIcon(c), count[c])).join("") +
         (mixed ? group("Autres articles", "box-seam") : "") +
         items.map((c) => chip(c, roomIcon(c), count[c])).join("");
-      if (!$("#filters .chip.active")) $("#filters .chip")?.classList.add("active");
+      if (!$("#filters .chip.active")) {
+        $("#filters .chip").classList.add("active");
+        $("#filters .chip").setAttribute("aria-pressed", "true");
+      }
 
       grid.innerHTML = live.length
         ? live.map(cardHtml).join("")
@@ -1138,8 +1223,10 @@
     $("#filters").addEventListener("click", (e) => {
       const b = e.target.closest(".chip");
       if (!b) return;
-      $$("#filters .chip").forEach((x) => x.classList.remove("active"));
-      b.classList.add("active");
+      $$("#filters .chip").forEach((x) => {
+        x.classList.toggle("active", x === b);
+        x.setAttribute("aria-pressed", String(x === b));
+      });
       /* Sur mobile les filtres défilent : le choix revient au centre. */
       const rail = $("#filters");
       if (rail.scrollWidth > rail.clientWidth) {
@@ -1291,7 +1378,7 @@
       document.title = `${p.name} — BE_TEECH · بيتك`;
       $("#pdpCrumbCat").textContent = p.cat;
       $("#pdpCrumbName").textContent = p.name;
-      $("#pdpCat").textContent = p.cat;
+      $("#pdpCat").innerHTML = iconLabel(p);
       $("#pdpName").textContent = p.name;
       $("#pdpAr").textContent = p.ar;
       $("#pdpBlurb").innerHTML = richText(p.blurb);
@@ -1443,10 +1530,11 @@
     });
 
     /* Options */
-    const paintSocles = () => {
+    const paintSocles = (previous) => {
+      paintAvailability("pdp", p, previous, state.socle);
       if (!state.socle) return;
       $("#pdpSocles").innerHTML = socleChips(state.socle);
-      $("#pdpSocleName").textContent = socleName(state.socle);
+      $("#pdpSocleName").textContent = soldOut(p) ? "Épuisé" : socleName(state.socle);
     };
     paintSocles();
 
@@ -1455,18 +1543,21 @@
       if (!b || b.disabled) return;
       state.socle = b.dataset.socle;
       paintSocles();
+      $("#pdpSocles .active")?.focus({ preventScroll: true });
       frames = productGallery(p, state.socle);
       paintAll();
     });
 
     addEventListener("bt:stock", () => {
       if (!state.socle) return;
+      const previous = state.socle;
       if (!socleReady(state.socle)) {
         state.socle = firstSocle();
         frames = productGallery(p, state.socle);
         paintAll();
       }
-      paintSocles();
+      paintSocles(previous);
+      paintSeo(p);
     });
 
     /* Quantity */
@@ -1546,16 +1637,23 @@
     paintKind();
 
     addEventListener("bt:categories", () => {
+      $("#pdpCat").innerHTML = iconLabel(p);
+      paintSeo(p);
       paintKind();
       frames = productGallery(p, state.socle);
       paintAll();
     });
 
     /* Related — same universe first */
-    const related = [...PRODUCTS.filter((x) => !x.hidden && x.id !== p.id && x.cat === p.cat),
-                     ...PRODUCTS.filter((x) => !x.hidden && x.id !== p.id && x.cat !== p.cat)].slice(0, 4);
-    $("#related").innerHTML = related.map(cardHtml).join("");
-    $$("#related .product-card").forEach((c) => bindTilt(c, 6));
+    const paintRelated = () => {
+      const related = [...PRODUCTS.filter((x) => !x.hidden && x.id !== p.id && x.cat === p.cat),
+                       ...PRODUCTS.filter((x) => !x.hidden && x.id !== p.id && x.cat !== p.cat)].slice(0, 4);
+      $("#related").innerHTML = related.map(cardHtml).join("");
+      $$("#related .product-card").forEach((c) => bindTilt(c, 6));
+    };
+    paintRelated();
+    addEventListener("bt:categories", paintRelated);
+    addEventListener("bt:products", paintRelated);
     observeReveals();
   }
 
@@ -1608,12 +1706,11 @@
   /* -------------------------------------------------- 20 · START ---- */
   /* Les univers (et leur nature lampe / autre article) arrivent du
      dashboard : appliqués ici avant les écouteurs de chaque page.  */
-  addEventListener("bt:categories", (e) => {
-    applyCategories(e.detail);
-    renderCart();
-  });
+  addEventListener("bt:categories", (e) => applyCategories(e.detail));
 
   initHome();
   initPdp();
+  addEventListener("bt:categories", refreshPurchaseOptions);
+  addEventListener("bt:products", refreshPurchaseOptions);
   renderCart();
 })();

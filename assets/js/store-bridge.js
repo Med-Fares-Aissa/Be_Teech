@@ -92,7 +92,7 @@ async function syncCatalog() {
       rows.forEach((r) => {
         if (!r.id) return;
         map[r.id] = {
-          id: r.id, name: r.name, cat: r.cat, ar: r.ar, shape: r.shape,
+          id: r.id, name: r.name, cat: r.cat, ar: r.ar, shape: r.shape, icon: iconKey(r.icon),
           price: r.price, old: r.old, rating: r.rating,
           badge: r.badge, blurb: r.blurb, active: r.active !== false,
           images: Array.isArray(r.images) ? r.images.filter((x) => typeof x === "string") : [],

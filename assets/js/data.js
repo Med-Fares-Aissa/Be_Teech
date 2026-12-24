@@ -9,6 +9,7 @@
    Ils n'utilisent que du trait : c'est exactement ce que fait une gravure
    laser CO2 sur du plexiglass.
    ----------------------------------------------------------------------- */
+const etching = (path) => `<path d="${path}" fill="none" stroke="var(--line)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>`;
 const SHAPES = {
   /* Amour — cœur + infini */
   heart: `
@@ -219,7 +220,16 @@ const SHAPES = {
     </g>
     <path d="M200 190 L200 142" stroke="var(--line)" stroke-width="6" stroke-linecap="round"/>
     <path d="M200 190 L240 212" stroke="var(--line)" stroke-width="5" stroke-linecap="round"/>
-    <circle cx="200" cy="190" r="8" fill="var(--solid)"/>`
+    <circle cx="200" cy="190" r="8" fill="var(--solid)"/>`,
+
+  orbit: etching("M258 180a58 58 0 1 1-116 0a58 58 0 1 1 116 0 M143 190C72 258 285 161 284 135Q283 124 252 133 M151 94v26m-13-13h26 M258 230v18m-9-9h18"),
+  summit: etching("M114 244l68-129 39 70 25-43 43 102z M154 169l23-4 11 13 15-24 M221 185l-21 38 M250 106a15 15 0 1 1-30 0a15 15 0 1 1 30 0 M146 263h108"),
+  sprout: etching("M200 268V160c0-32 20-57 55-67 2 34-17 64-55 67 M200 202c-1-43-27-68-75-74 4 44 30 70 75 74 M200 232q6-52 73-57-7 52-73 57 M163 268h74"),
+  home: etching("M116 168l84-72 84 72 M136 169v88h128v-88 M200 224c-28-19-35-33-26-44 7-9 20-7 26 4 6-11 19-13 26-4 9 11 2 25-26 44z"),
+  jewel: etching("M114 163l38-48h96l38 48-86 93z M114 163h172 M152 115l22 48 26-48 26 48 22-48 M174 163l26 93 26-93 M259 86v20m-10-10h20"),
+  melody: etching("M183 232a26 20-15 1 1-1-6l1 6V124l79-25v109a26 20-15 1 1-1-6 M183 149l79-25 M142 124v32m-16-16h32"),
+  star: etching("M200 86l26 60 62 7-47 43 13 64-54-33-54 33 13-64-47-43 62-7z M155 105l-14-15 M245 105l14-15 M200 258v20"),
+  wave: etching("M133 184a67 67 0 0 1 134 0 M124 205q19-18 38 0t38 0t38 0t38 0 M136 231q16-16 32 0t32 0t32 0t32 0 M200 79v18 M141 101l12 14 M259 101l-12 14")
 };
 
 /* --------------------------------------------------------------------------
@@ -277,6 +287,7 @@ function applySocleStock(map) {
 
 /** Une finition est commandable tant que l'atelier ne l'a pas déclarée vide. */
 const socleReady = (key) => SOCLE_STOCK[key]?.available !== false;
+const hasAvailableSocle = () => SOCLES.some((s) => socleReady(s.key));
 
 /** Première finition réellement disponible — sert de choix par défaut. */
 const firstSocle = () => (SOCLES.find((s) => socleReady(s.key)) || SOCLES[0]).key;
@@ -346,9 +357,63 @@ const ITEM_ICONS = [
   { key: "camera",            glyph: "\uf220", n: "Photo" },
   { key: "music-note-beamed", glyph: "\uf49e", n: "Musique" },
   { key: "book",              glyph: "\uf194", n: "Papeterie" },
-  { key: "tree",              glyph: "\uf5e2", n: "Nature" }
+  { key: "tree",              glyph: "\uf5e2", n: "Nature" },
+  { key: "collection",        glyph: "\uf2cc", n: "Collection" },
+  { key: "layers",            glyph: "\uf45b", n: "Série" },
+  { key: "boxes",             glyph: "\uf685", n: "Coffret" },
+  { key: "tag",               glyph: "\uf5b0", n: "Étiquette" },
+  { key: "shop",              glyph: "\uf543", n: "Boutique" },
+  { key: "basket",            glyph: "\uf180", n: "Panier" },
+  { key: "diamond",           glyph: "\uf2f1", n: "Losange" },
+  { key: "hexagon",           glyph: "\uf41d", n: "Géométrie" },
+  { key: "infinity",          glyph: "\uf69e", n: "Infini" },
+  { key: "heart",             glyph: "\uf417", n: "Amour" },
+  { key: "people",            glyph: "\uf4d0", n: "Famille" },
+  { key: "person-hearts",     glyph: "\uf77b", n: "Couple" },
+  { key: "envelope-paper-heart", glyph: "\uf73c", n: "Invitation" },
+  { key: "cake2",             glyph: "\uf6ed", n: "Anniversaire" },
+  { key: "calendar-event",    glyph: "\uf1e8", n: "Événement" },
+  { key: "balloon",           glyph: "\uf709", n: "Ballon" },
+  { key: "award",             glyph: "\uf154", n: "Médaille" },
+  { key: "trophy",            glyph: "\uf5e7", n: "Trophée" },
+  { key: "mortarboard",       glyph: "\uf6fe", n: "Diplôme" },
+  { key: "star",              glyph: "\uf588", n: "Étoile" },
+  { key: "moon-stars",        glyph: "\uf496", n: "Lune" },
+  { key: "sun",               glyph: "\uf5a2", n: "Soleil" },
+  { key: "cloud",             glyph: "\uf2c1", n: "Nuage" },
+  { key: "rainbow",           glyph: "\uf50d", n: "Arc-en-ciel" },
+  { key: "water",             glyph: "\uf617", n: "Vagues" },
+  { key: "feather",           glyph: "\uf7bf", n: "Plume" },
+  { key: "snow",              glyph: "\uf56d", n: "Flocon" },
+  { key: "flower3",           glyph: "\uf3cf", n: "Jardin" },
+  { key: "lamp",              glyph: "\uf454", n: "Lampe" },
+  { key: "buildings",         glyph: "\uf87d", n: "Ville" },
+  { key: "clock",             glyph: "\uf293", n: "Horloge" },
+  { key: "journal",           glyph: "\uf446", n: "Carnet" },
+  { key: "pen",               glyph: "\uf4c8", n: "Écriture" },
+  { key: "brush",             glyph: "\uf1d8", n: "Création" },
+  { key: "easel",             glyph: "\uf310", n: "Tableau" },
+  { key: "scissors",          glyph: "\uf528", n: "Découpe" },
+  { key: "hammer",            glyph: "\uf3ff", n: "Atelier" },
+  { key: "handbag",           glyph: "\uf409", n: "Sac" },
+  { key: "wallet2",           glyph: "\uf615", n: "Portefeuille" },
+  { key: "backpack",          glyph: "\uf8e0", n: "École" },
+  { key: "airplane",          glyph: "\uf7cd", n: "Voyage" },
+  { key: "compass",           glyph: "\uf2d1", n: "Boussole" },
+  { key: "globe-americas",    glyph: "\uf882", n: "Monde" },
+  { key: "geo-alt",           glyph: "\uf3e8", n: "Lieu" },
+  { key: "puzzle",            glyph: "\uf503", n: "Jeux" },
+  { key: "film",              glyph: "\uf3c3", n: "Cinéma" },
+  { key: "display",           glyph: "\uf302", n: "Écran" },
+  { key: "keyboard",          glyph: "\uf451", n: "Clavier" },
+  { key: "speaker",           glyph: "\uf57e", n: "Enceinte" },
+  { key: "robot",             glyph: "\uf6b1", n: "Robot" },
+  { key: "rocket-takeoff",    glyph: "\uf845", n: "Espace" },
+  { key: "lightning-charge",  glyph: "\uf46d", n: "Énergie" }
 ];
-const itemIconOf = (key) => ITEM_ICONS.find((i) => i.key === key) || ITEM_ICONS[0];
+const ICON_BY_KEY = new Map(ITEM_ICONS.map((i) => [i.key, i]));
+const itemIconOf = (key) => ICON_BY_KEY.get(key) || ITEM_ICONS[0];
+const iconKey = (key) => ICON_BY_KEY.has(key) ? key : "";
 
 /* Nature de chaque univers publié, même masqué : une fiche rangée dans
    un univers invisible garde sa nature (avec ou sans socle).          */
@@ -361,11 +426,12 @@ const roomOf = (cat) => ROOMS.find((r) => r.key === cat) || ROOM_KINDS[cat] || n
     son univers est déclaré « autre produit ».                       */
 const isLamp = (p) => roomOf(p?.cat)?.lamp !== false;
 
-/** Icône Bootstrap d'un univers (ampoule pour les lampes). */
+/** Les fiches sans icône propre héritent de leur univers, même masqué. */
 const roomIcon = (cat) => {
   const r = roomOf(cat);
-  return r && r.lamp === false ? itemIconOf(r.icon).key : "lightbulb";
+  return iconKey(r?.icon) || (r?.lamp === false ? "box-seam" : "lightbulb");
 };
+const productIcon = (p) => iconKey(p?.icon) || roomIcon(p?.cat);
 
 /* Ambiances attribuées à tour de rôle aux univers créés au dashboard :
    l'atelier choisit un nom et une silhouette, la couleur suit.       */
@@ -381,7 +447,7 @@ const CATEGORIES_CACHE_KEY = "beteech.categories.cache";
 function applyCategories(list) {
   const all = (Array.isArray(list) ? list : []).filter((c) => c && c.key && c.name);
   ROOM_KINDS = Object.fromEntries(all.map((c) => [c.name, {
-    key: c.name, lamp: c.type !== "other", icon: c.type === "other" ? itemIconOf(c.icon).key : ""
+    key: c.name, lamp: c.type !== "other", icon: iconKey(c.icon)
   }]));
 
   const live = all
@@ -590,7 +656,7 @@ function itemSvg(opts) {
 function productArt(p, opts = {}) {
   if (!isLamp(p)) {
     return itemSvg({
-      icon: roomIcon(p.cat), from: p.g[0], to: p.g[1],
+      icon: productIcon(p), from: p.g[0], to: p.g[1],
       light: opts.solid || p.accent, line: opts.line || "#e0f2fe", still: !!opts.still
     });
   }
@@ -657,7 +723,7 @@ function sceneArt(s) {
       still: false
     });
   }
-  const icon = s.lamp === false ? itemIconOf(s.icon).key : "lightbulb";
+  const icon = roomIcon(s.key);
   return `${art}
     <span class="scene-emblem" style="--scene-color:${s.solid}" aria-hidden="true">
       <svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="28"/><circle cx="32" cy="32" r="21"/>
@@ -669,9 +735,9 @@ function sceneArt(s) {
 /* Petit sceau dessiné à partir du motif réel du produit — illustration
    secondaire, discrète, qui ne masque jamais la photo de l'atelier. */
 function productSigil(p) {
-  const mark = isLamp(p)
+  const mark = isLamp(p) && !iconKey(p.icon)
     ? (SHAPES[p.shape] || SHAPES.heart)
-    : `<text x="200" y="215" text-anchor="middle" font-family="bootstrap-icons" font-size="108">${itemIconOf(roomIcon(p.cat)).glyph}</text>`;
+    : `<text x="200" y="234" text-anchor="middle" font-family="bootstrap-icons" font-size="108">${itemIconOf(productIcon(p)).glyph}</text>`;
   const accent = p.accent || "#38bdf8";
   return `<span class="product-sigil" style="--sigil:${accent}" aria-hidden="true">
     <svg viewBox="100 60 200 240" style="--solid:${accent};--line:#e0f2fe">${mark}</svg>
@@ -783,6 +849,7 @@ function recordToProduct(o) {
     name: o.name || "Nouvelle lampe",
     ar: o.ar || "",
     cat: o.cat || room.key,
+    icon: iconKey(o.icon),
     shape: SHAPES[o.shape] ? o.shape : room.shape,
     price: Number(o.price) || 0,
     old: Number(o.old) || 0,
@@ -866,7 +933,8 @@ function paintSeo(p) {
     brand: { "@type": "Brand", name: "BE_TEECH" },
     offers: {
       "@type": "Offer", url, priceCurrency: "TND", price: livePrice(p),
-      availability: "https://schema.org/InStock", itemCondition: "https://schema.org/NewCondition",
+      availability: isLamp(p) && !hasAvailableSocle() ? "https://schema.org/OutOfStock" : "https://schema.org/InStock",
+      itemCondition: "https://schema.org/NewCondition",
       seller: { "@type": "Organization", name: "BE_TEECH · بيتك" }
     }
   };

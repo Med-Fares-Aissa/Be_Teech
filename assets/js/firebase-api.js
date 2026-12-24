@@ -135,14 +135,78 @@ async function patchDoc(col, id, data) {
 /* ----------------------------------------------- temps réel ------- */
 /* onSnapshot pousse chaque changement immédiatement : le dashboard et
    la boutique restent synchronisés sans rechargement ni bouton.      */
-async function watchCol(name, onData, onError, { order = "createdAt", max = 500 } = {}) {
+async function watchCol(name, onData, onError, { order = "createdAt", max = 500, confirmed = false, onUnconfirmed } = {}) {
   const { db, fs } = await boot();
-  const q = fs.query(fs.collection(db, name), fs.orderBy(order, "desc"), fs.limit(max));
-  return fs.onSnapshot(
-    q,
-    (snap) => onData(snap.docs.map((d) => ({ _id: d.id, ...d.data() }))),
-    (err) => onError?.(err)
-  );
+  const pages = [];
+  let stopSync, dirty = false;
+  const closeFrom = (i) => pages.splice(i).forEach((page) => page.stop());
+
+  /* Un témoin distingue 500 documents de plus de 500. La suite n'est
+     jamais demandée sans clic. Les pages restent suivies en temps réel. */
+  function deliver() {
+    const rows = [];
+    for (const [i, page] of pages.entries()) {
+      const { docs } = page;
+      if (!docs) return;
+      const partial = docs.length > max;
+      const cursor = pages[i + 1]?.after;
+      const cut = partial && cursor
+        ? docs.findIndex((d) => d.id === cursor.id && d.get(order) === cursor.get(order)) : -1;
+      if (cut >= 0) {
+        rows.push(...docs.slice(0, cut + 1));
+        continue;
+      }
+      /* Si le curseur a disparu (suppression, changement de date ou
+         déplacement de la fenêtre), ne pas réunir deux lots disjoints. */
+      closeFrom(i + 1);
+      rows.push(...docs.slice(0, max));
+      const loadMore = partial ? () => {
+        if (pages[i] !== page || page.docs !== docs || pages[i + 1]) return;
+        /* Un léger chevauchement absorbe les nouvelles commandes sans
+           relire tout le lot. Le curseur ci-dessus évite les doublons. */
+        listen(docs[max - 1 - Math.floor(max / 20)]);
+      } : null;
+      onData(rows.map((d) => ({ _id: d.id, ...d.data() })), partial, loadMore);
+      return;
+    }
+  }
+
+  function listen(after) {
+    /* Un achat redaté peut passer d'un lot à l'autre. Attendre que les
+       deux écouteurs aient reçu le changement avant de refaire le total. */
+    if (after && !stopSync) {
+      stopSync = fs.onSnapshotsInSync(db, () => {
+        if (!dirty) return;
+        dirty = false;
+        deliver();
+      });
+    }
+    const constraints = [fs.orderBy(order, "desc")];
+    if (after) constraints.push(fs.startAfter(after));
+    constraints.push(fs.limit(confirmed ? max + 1 : max));
+    const q = fs.query(fs.collection(db, name), ...constraints);
+    const page = { after, docs: null };
+    const i = pages.push(page) - 1;
+    page.stop = fs.onSnapshot(q, { includeMetadataChanges: confirmed }, (snap) => {
+      if (pages[i] !== page) return;
+      if (confirmed && (snap.metadata.fromCache || snap.metadata.hasPendingWrites)) {
+        if (page.docs) onUnconfirmed?.(snap.metadata);
+        page.docs = null;
+        return;
+      }
+      page.docs = snap.docs;
+      if (pages.length === 1) deliver();
+      else dirty = true;
+    }, (err) => {
+      if (pages[i] !== page) return;
+      closeFrom(i);
+      onError?.(err);
+      if (i) deliver();
+    });
+  }
+
+  listen();
+  return () => { stopSync?.(); closeFrom(0); };
 }
 
 /* Catalogue : trié côté client, donc aucun index composite requis. */
@@ -331,18 +395,24 @@ async function watchStock(onData, onError) {
 /* Un relevé de stock mensuel figé, identifié par son mois civil. */
 async function saveStockHistory(month, data) {
   const { db, fs } = await boot();
-  await fs.setDoc(fs.doc(db, COL.stockHistory, String(month)), {
-    ...data,
-    month: String(month),
-    updatedAt: new Date().toISOString()
+  const ref = fs.doc(db, COL.stockHistory, String(month));
+  /* Une autre console peut avoir clôturé le mois depuis le calcul. */
+  await fs.runTransaction(db, async (tx) => {
+    const saved = (await tx.get(ref)).data();
+    if (saved && (saved.status === "clôturé" || (saved.status === data.status && saved.sig === data.sig))) return;
+    tx.set(ref, { ...data, month: String(month), updatedAt: new Date().toISOString() }, { merge: true });
   });
 }
 
-async function watchStockHistory(onData, onError) {
+async function watchStockHistory(onData, onError, onUnconfirmed) {
   const { db, fs } = await boot();
   return fs.onSnapshot(
-    fs.collection(db, COL.stockHistory),
-    (snap) => onData(snap.docs.map((d) => ({ month: d.id, ...d.data() }))),
+    fs.collection(db, COL.stockHistory), { includeMetadataChanges: true },
+    (snap) => {
+      if (snap.metadata.fromCache) { onUnconfirmed?.(); return; }
+      if (snap.metadata.hasPendingWrites) return;
+      onData(snap.docs.map((d) => ({ month: d.id, ...d.data() })));
+    },
     (err) => onError?.(err)
   );
 }

@@ -22,6 +22,47 @@ Ouvrez simplement les fichiers dans le navigateur (double-clic dans l'explorateu
   ensuite la session.
 - Navigateurs conseillés : Chrome, Edge ou Firefox récents ; sur téléphone, Chrome ou Safari.
 
+## Stock de l'atelier
+
+Dans **Stock & achats → Réglages des alertes**, activez ou suspendez les alertes,
+puis choisissez **Appliquer**. Les réglages restent dans ce navigateur, sans écriture
+dans Firebase : configurez séparément le PC et le téléphone. Si le stockage local est
+bloqué, les réglages ne durent que le temps de la page. Pour repartir de zéro,
+choisissez **Rétablir les valeurs par défaut**, puis **Appliquer**.
+
+- Par défaut : ruptures, seuils par matière, autonomie de **3 commandes ou moins**
+  et prévisions à 21 jours. Une matière ne compte qu'une fois, avec priorité à la
+  rupture. Les prévisions sont des conseils hors compteur.
+- **Réglages par matière** : décochez une matière pour la mettre en sourdine.
+  Laissez le seuil vide pour reprendre le plus élevé de ses achats ; `0` désactive
+  uniquement son seuil en unités.
+- La **bannière en direct** est facultative. Console ouverte, elle signale une nouvelle
+  alerte ou le passage en rupture, pas le stock déjà connu au démarrage.
+  La cloche de l'en-tête concerne uniquement les commandes et devis.
+- Filtrez sur **Alertes** pour préparer le réassort. Le bouton panier d'une matière
+  ouvre un nouvel achat prérempli, à vérifier et enregistrer. Un **manque passé**
+  n'est pas déduit d'un achat ultérieur.
+
+Ces préférences ne modifient ni les quantités, ni les disponibilités en boutique,
+ni les relevés clôturés ou leur export CSV. Une finition épuisée reste signalée
+au client, qui doit choisir lui-même son remplacement dans le panier.
+
+**Historique et quota Firestore.** La console attend des commandes et achats confirmés.
+Elle charge les 500 derniers documents de chaque flux et vérifie s'il en reste un
+de plus. Si l'historique est incomplet, le calcul, les alertes, les nouveaux relevés
+et la publication des disponibilités sont suspendus. Utilisez **Charger la suite**
+jusqu'à obtenir le stock complet. Chaque lot demandé lit au plus 501 documents
+au chargement, avec un léger recouvrement entre lots. Les mises à jour en direct et
+les reconnexions peuvent aussi consommer le quota. Aucune migration n'est nécessaire.
+
+## Icônes du catalogue
+
+Dans **Univers** ou **Produits**, ouvrez le sélecteur d'icônes et filtrez les 76 choix
+par nom. Sur une fiche produit, le bouton **Univers** rétablit l'icône héritée.
+La photo reste prioritaire ; sans photo, les lampes gardent leur silhouette gravée
+et les autres articles utilisent leur icône. Les anciennes fiches restent utilisables
+sans modification.
+
 ## Mise en ligne
 
 Le dossier se publie tel quel sur n'importe quel hébergement statique
@@ -42,3 +83,14 @@ qu'une fois publiées sur le projet Firebase, au choix :
   firebase login
   firebase deploy --only firestore:rules
   ```
+## Recommended next improvements
+These are my highest-priority recommendations for the next version:
+
+Priority	Feature	Benefit
+High	  Smart purchasing assistant	Suggest quantities based on consumption and supplier delivery times.
+High	  Consolidated shopping list	Group materials needing replenishment by supplier.
+High	  Reserved versus available stock	Anticipate shortages before production begins.
+Medium	QR/barcode scanning	Accelerate material intake on mobile.
+Medium	Physical inventory reconciliation	Record corrections without losing movement history.
+Medium	Stock health dashboard	Show trends and estimated depletion dates visually.
+I recommend keeping the existing navy-and-cyan identity, with cleaner cards, contextual animations, and color reserved for meaningful operational changes.

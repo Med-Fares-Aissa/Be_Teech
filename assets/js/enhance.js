@@ -285,7 +285,9 @@
             </div>
             <div class="d-flex justify-content-between align-items-center mt-2">
               <strong>${money(livePrice(p))}</strong>
-              <button class="btn-bt btn-ghost btn-sm-bt" data-add="${esc(p.id)}" data-ripple><i class="bi bi-bag-plus"></i> Panier</button>
+              ${isLamp(p) && !hasAvailableSocle()
+                ? `<span class="stock-note">Épuisé</span>`
+                : `<button class="btn-bt btn-ghost btn-sm-bt" data-add="${esc(p.id)}" data-ripple><i class="bi bi-bag-plus"></i> Panier</button>`}
             </div>
           </div>
         </div>`).join("")
@@ -308,9 +310,9 @@
     } else go();
   });
   $("#wishAll").addEventListener("click", () => {
-    const ids = shop.store.wish.filter((id) => shop.findProduct(id));
-    ids.forEach((id) => shop.addToCart(id, { silent: true }));
-    shop.say(`${ids.length} modèles ajoutés au panier`, "bi-bag-check-fill");
+    const added = shop.store.wish.filter((id) => shop.addToCart(id, { silent: true })).length;
+    if (!added) { shop.say("Aucun favori disponible pour le moment.", "bi-exclamation-circle"); return; }
+    shop.say(`${added} article${added > 1 ? "s" : ""} ajouté${added > 1 ? "s" : ""} au panier${added < shop.store.wish.length ? " · hors articles indisponibles" : ""}`, "bi-bag-check-fill");
     wdCanvas.hide();
     setTimeout(() => bootstrap.Offcanvas.getOrCreateInstance($("#cartDrawer")).show(), 350);
   });
@@ -318,6 +320,8 @@
   shop.openWishlist = () => { renderWish(); wdCanvas.show(); };
   addEventListener("bt:wish", renderWish);
   addEventListener("bt:products", () => setTimeout(renderWish, 0));
+  addEventListener("bt:categories", renderWish);
+  addEventListener("bt:stock", renderWish);
 
   /* Le cœur du header bat quand on ajoute un favori. */
   addEventListener("bt:wish", (e) => {
@@ -340,6 +344,7 @@
   }
   renderRecent();
   addEventListener("bt:products", () => setTimeout(renderRecent, 0));
+  addEventListener("bt:categories", renderRecent);
   $("#recentClear")?.addEventListener("click", () => {
     localStorage.removeItem("beteech.recent");
     renderRecent();
@@ -464,7 +469,8 @@
     document.body.appendChild(bar);
     const sync = () => {
       $("#bbName").textContent = $("#pdpName")?.textContent || "";
-      $("#bbPrice").textContent = $("#pdpAddPrice")?.textContent || "";
+      $("#bbPrice").textContent = pdpAdd.disabled ? "Indisponible" : $("#pdpAddPrice")?.textContent || "";
+      $("#bbAdd").disabled = $("#bbBuy").disabled = pdpAdd.disabled;
     };
     $("#bbAdd").addEventListener("click", () => pdpAdd.click());
     $("#bbBuy").addEventListener("click", () => $("#pdpBuy")?.click());
@@ -473,6 +479,7 @@
       bar.classList.toggle("show", !en.isIntersecting && en.boundingClientRect.top < 0);
     }).observe($("#pdpBuy") || pdpAdd);
     new MutationObserver(sync).observe($("#pdpAddPrice"), { childList: true, characterData: true, subtree: true });
+    new MutationObserver(sync).observe(pdpAdd, { attributes: true, attributeFilter: ["disabled"] });
   }
 
   /* ---------------------- 10 · ÉTIQUETTES DES CARTES : SURVOL ------- */

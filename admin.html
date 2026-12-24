@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="assets/vendor/bootstrap/bootstrap.min.css">
 <link rel="stylesheet" href="assets/vendor/bootstrap-icons/bootstrap-icons.min.css">
 <link rel="stylesheet" href="assets/css/fonts.css">
-<link rel="stylesheet" href="assets/css/admin.css?v=32">
+<link rel="stylesheet" href="assets/css/admin.css?v=34">
 </head>
 <body>
 
@@ -298,18 +298,35 @@
       <section class="view" id="view-stock" hidden>
         <div class="kpi-grid mb-4" id="stockKpis"></div>
 
-        <div class="panel mb-4">
+        <div class="panel mb-4 stock-panel">
           <div class="panel-head">
-            <h2>Stock de l'atelier</h2>
-            <span class="eyebrow ms-auto" id="stockHint">—</span>
+            <div class="head-title">
+              <h2>Stock de l'atelier</h2>
+              <span class="sub" id="stockHint" role="status">Chargement du magasin…</span>
+            </div>
+            <div class="tools">
+              <button type="button" class="btn-bt btn-ghost btn-sm-bt" id="stockSettings" data-bs-toggle="modal" data-bs-target="#stockAlertModal">
+                <i class="bi bi-bell" aria-hidden="true"></i> Réglages des alertes
+              </button>
+              <button type="button" class="btn-bt btn-sm-bt" id="stockBuy"><i class="bi bi-plus-lg"></i> Nouvel achat</button>
+            </div>
+          </div>
+          <div id="stockMore" hidden>
+            <button type="button" class="btn-bt btn-ghost btn-sm-bt" aria-describedby="stockMoreInfo">Charger la suite</button>
+            <small class="muted" id="stockMoreInfo"></small>
+          </div>
+          <div class="chips stock-filters" role="group" aria-label="Filtrer le stock">
+            <button type="button" class="chip active" id="stockAll" aria-pressed="true">Tout <span class="n">0</span></button>
+            <button type="button" class="chip" id="stockAlertsOnly" aria-pressed="false">Alertes <span class="n">0</span></button>
+            <span id="stockStatus" role="status"></span>
           </div>
           <div class="tbl-wrap">
-            <table class="adm-table wide">
+            <table class="adm-table wide" aria-label="Stock actuel par matière">
               <thead>
                 <tr>
                   <th>Matière</th><th class="num">Acheté</th><th class="num">Consommé</th>
                   <th class="num">Restant</th><th class="num">Coût moyen</th>
-                  <th class="num">Valeur</th><th>Autonomie</th><th>État</th>
+                  <th class="num">Valeur</th><th>Autonomie</th><th>État</th><th><span class="visually-hidden">Achat</span></th>
                 </tr>
               </thead>
               <tbody id="stockBody"></tbody>
@@ -321,7 +338,7 @@
           <div class="panel-head">
             <div class="head-title">
               <h2><i class="bi bi-clock-history"></i> Historique mensuel du magasin</h2>
-              <span class="sub">100 % automatique : chaque mois est enregistré, puis clôturé tout seul dans la base.</span>
+              <span class="sub">Enregistrement et clôture automatiques dès que l'historique est complet.</span>
             </div>
             <div class="tools">
               <span class="history-sync ok" id="stockHistorySync" role="status" aria-live="polite"></span>
@@ -641,6 +658,64 @@
   </div>
 </div>
 
+<!-- ============== ALERTES LOCALES DU MAGASIN ============= -->
+<div class="modal fade" id="stockAlertModal" tabindex="-1" aria-labelledby="stockAlertTitle" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-fullscreen-sm-down">
+    <form class="modal-content" id="stockAlertForm">
+      <div class="panel-head">
+        <div class="head-title">
+          <h2 id="stockAlertTitle">Alertes de stock</h2>
+          <span class="sub">Réglages propres à ce navigateur</span>
+        </div>
+        <button class="icon-btn" type="button" data-bs-dismiss="modal" aria-label="Fermer sans enregistrer"><i class="bi bi-x-lg"></i></button>
+      </div>
+      <div class="panel-body">
+        <label class="switch-row stock-master">
+          <input type="checkbox" class="form-check-input" role="switch" id="saEnabled">
+          <span><b>Activer les alertes de stock</b><small>Compteurs, rappels du jour et analyse du mois en cours.</small></span>
+        </label>
+        <fieldset id="saRules">
+          <legend class="visually-hidden">Règles de réassort</legend>
+          <label class="switch-row">
+            <input type="checkbox" class="form-check-input" role="switch" id="saOut">
+            <span><b>Ruptures</b><small>Y compris les finitions indisponibles en boutique.</small></span>
+          </label>
+          <label class="switch-row">
+            <input type="checkbox" class="form-check-input" role="switch" id="saMin">
+            <span><b>Seuil par matière</b><small>Lorsque le restant atteint le minimum ou passe en dessous.</small></span>
+          </label>
+          <div class="stock-rule">
+            <label class="switch-row">
+              <input type="checkbox" class="form-check-input" role="switch" id="saRunway">
+              <span><b>Autonomie faible</b><small>Commandes restantes au maximum</small></span>
+            </label>
+            <input type="number" class="field-bt" id="saLimit" min="0" max="999" step="1" inputmode="numeric" required aria-label="Seuil en commandes restantes">
+          </div>
+          <label class="switch-row">
+            <input type="checkbox" class="form-check-input" role="switch" id="saForecast">
+            <span><b>Prévisions à 21 jours</b><small>Conseils dans l'analyse du mois, hors compteur.</small></span>
+          </label>
+          <label class="switch-row">
+            <input type="checkbox" class="form-check-input" role="switch" id="saBanner">
+            <span><b>Bannière en direct</b><small>Seulement à l'apparition d'une alerte ou au passage en rupture, console ouverte.</small></span>
+          </label>
+          <details class="stock-materials">
+            <summary>Réglages par matière</summary>
+            <p class="small muted">Décochez une matière pour la mettre en sourdine. Seuil vide : le plus élevé de ses achats. Zéro : pas de seuil en unités.</p>
+            <div id="saMaterials"></div>
+          </details>
+        </fieldset>
+        <p class="small muted mb-0 mt-3"><i class="bi bi-info-circle"></i> Ces réglages ne changent ni les quantités, ni la boutique, ni les mois clôturés. La cloche des commandes et devis est indépendante.</p>
+        <button type="button" class="link-btn mt-2" id="saReset"><i class="bi bi-arrow-counterclockwise"></i> Rétablir les valeurs par défaut</button>
+      </div>
+      <div class="form-actions px-3">
+        <button class="btn-bt btn-ghost" type="button" data-bs-dismiss="modal">Annuler</button>
+        <button class="btn-bt flex-grow-1" type="submit"><i class="bi bi-check2"></i> Appliquer</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- =================== MODALE ACHAT ====================== -->
 <div class="modal fade" id="supplyModal" tabindex="-1" aria-labelledby="supplyTitle" aria-hidden="true">
   <div class="modal-dialog modal-lg modal-dialog-centered modal-fullscreen-sm-down">
@@ -694,7 +769,9 @@
           </div>
           <div class="col-12 col-sm-6">
             <label class="lbl-bt" for="sMin">Seuil d'alerte (unités)</label>
-            <input class="field-bt" type="number" id="sMin" min="0" step="1" inputmode="numeric" placeholder="10">
+            <input class="field-bt" type="number" id="sMin" min="0" step="any" inputmode="decimal" placeholder="Facultatif">
+            <small class="muted">Le seuil le plus élevé des achats sert de référence. Ajustable dans les réglages des alertes.</small>
+            <small class="err-bt" data-serr="min"></small>
           </div>
 
           <div class="col-12">
@@ -712,6 +789,7 @@
                   <label class="lbl-bt" for="sPerOrder">Par commande</label>
                   <input class="field-bt" type="number" id="sPerOrder" min="0" step="0.01" inputmode="decimal">
                 </div>
+                <small class="err-bt" data-serr="consumption"></small>
               </div>
             </div>
           </div>
@@ -804,14 +882,16 @@
                 <select class="field-bt" id="cShape"></select>
               </div>
 
-              <div class="col-12" id="cIconBox" hidden>
-                <span class="lbl-bt">Icône de l'univers</span>
-                <div class="ico-grid" id="cIcons"></div>
-              </div>
-
               <div class="col-6 col-sm-5">
                 <label class="lbl-bt" for="cOrder">Ordre d'affichage</label>
                 <input class="field-bt" type="number" id="cOrder" min="0" step="1" inputmode="numeric" value="0">
+              </div>
+
+              <div class="col-12">
+                <details class="icon-picker" id="cIconBox">
+                  <summary>Icône de l'univers</summary>
+                  <div class="ico-grid" id="cIcons" role="group" aria-label="Icônes de l'univers"></div>
+                </details>
               </div>
 
               <div class="col-12">
@@ -912,7 +992,7 @@
               </button>
               <small class="muted d-block mt-2">
                 Choisissez plusieurs photos d'un coup ou glissez-les ici — jusqu'à 12.
-                La première sert de vignette ; la flèche ← change l'ordre. Sans photo, la boutique dessine la lampe.
+                La première sert de vignette ; la flèche ← change l'ordre. La photo reste prioritaire sur le dessin ou l'icône.
               </small>
               <div class="shot-strip" id="pImgList"></div>
               <small class="err-bt" data-perr="images"></small>
@@ -922,10 +1002,10 @@
               <div class="shape-grid" id="pShapes" role="radiogroup" aria-labelledby="pShapeLbl"></div>
               <select id="pShape" hidden aria-hidden="true" tabindex="-1"></select>
             </div>
-            <div class="mt-3" id="pKindHint" hidden>
-              <span class="lbl-bt">Visuel</span>
-              <div class="kind-hint"><i class="bi bi-box-seam" id="pKindIcon"></i><span>Article sans socle : l'icône de l'univers sert de visuel tant qu'aucune photo n'est ajoutée.</span></div>
-            </div>
+            <details class="icon-picker mt-3" id="pIconBox">
+              <summary>Icône du produit</summary>
+              <div class="ico-grid" id="pIcons" role="group" aria-label="Icônes du produit"></div>
+            </details>
           </section>
 
           <!-- 3 · Texte & mise en avant -->
@@ -998,14 +1078,14 @@
   </div>
 </div>
 
-<div class="toast-container position-fixed bottom-0 end-0 p-3" id="toasts" style="z-index:1090"></div>
+<div class="toast-container position-fixed bottom-0 end-0 p-3" id="toasts" style="z-index:1090" role="status" aria-live="polite"></div>
 
 <div id="invoicePrint" aria-hidden="true"></div>
 <script src="assets/vendor/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="assets/js/data.js?v=24"></script>
+<script src="assets/js/data.js?v=25"></script>
 <script src="assets/js/firebase-config.js?v=22"></script>
-<script src="assets/js/firebase-api.js?v=22"></script>
-<script src="assets/js/admin.js?v=32"></script>
-<script src="assets/js/admin-plus.js?v=2"></script>
+<script src="assets/js/firebase-api.js?v=25"></script>
+<script src="assets/js/admin.js?v=35"></script>
+<script src="assets/js/admin-plus.js?v=3"></script>
 </body>
 </html>

@@ -133,13 +133,16 @@ const applyTheme = (t) => {
     i.className = `bi bi-${t === "dark" ? "sun" : "moon-stars"}`;
   });
 };
-applyTheme(localStorage.getItem(THEME_KEY) ||
-  (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+let savedTheme;
+try { savedTheme = localStorage.getItem(THEME_KEY); }
+catch (err) { console.warn("Thème local indisponible :", err); }
+applyTheme(savedTheme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
 
 $$("#themeBtn, #gateTheme").forEach((b) => b.addEventListener("click", () => {
   const next = document.documentElement.getAttribute("data-bs-theme") === "dark" ? "light" : "dark";
   applyTheme(next);
-  localStorage.setItem(THEME_KEY, next);
+  try { localStorage.setItem(THEME_KEY, next); }
+  catch { toast("Le thème ne sera pas conservé.", "bi-exclamation-triangle"); }
 }));
 
 /* =========================== 02 · ÉTAT + BOOT ======================== */
@@ -151,7 +154,7 @@ const WINDOW = 500;
 const state = {
   orders: [], quotes: [], products: [], supplies: [], categories: [], stockHistory: [],
   archives: {},                       // "AAAA-MM" → clôture enregistrée
-  ready: { orders: false, supplies: false, archives: false },
+  ready: { orders: false, supplies: false, archives: false, stockHistory: false },
   /* Mois le plus ancien chargé PARTIELLEMENT par la fenêtre temps réel
      ("" = historique complet).                                      */
   edge: { orders: "", supplies: "" },
@@ -397,22 +400,50 @@ const streamFail = (source) => (err) => {
 
 const onStreamError = streamFail("Firestore");
 
-/* Mois le plus ancien d'un flux tronqué par la fenêtre ("" si complet). */
-const edgeOf = (rows) => (rows.length >= WINDOW ? monthKey(rows[rows.length - 1].createdAt) : "");
+/* Les lots demandés en plus ne servent qu'au stock. Ils ne doivent pas
+   déclencher de retouches d'anciennes commandes ni de clôtures comptables. */
+let stockPages = {};
+const stockSource = (key) => state[key].concat(stockPages[key]?.older || []);
+const stockReady = () => state.ready.orders && state.ready.supplies &&
+  !stockPages.orders?.partial && !stockPages.supplies?.partial;
+
+function watchStockSource(key, label) {
+  return watchCol(COL[key], (rows, partial = rows.length >= WINDOW, loadMore) => {
+    state[key] = rows.slice(0, WINDOW);
+    state.edge[key] = partial || rows.length > WINDOW
+      ? monthKey(state[key].at(-1)?.createdAt) || currentMonth() : "";
+    stockPages[key] = { older: rows.slice(WINDOW), partial, loadMore };
+    state.ready[key] = true;
+    if (partial) previousAlerts = null;
+    if (key === "orders") setLive(true);
+    stockChanged();
+    renderAll();
+    if (key === "orders") {
+      backfillLifecycle();
+      dispatchEvent(new CustomEvent("bt:admin-orders", { detail: state.orders }));
+    }
+  }, (err) => {
+    state.ready[key] = false;
+    previousAlerts = null;
+    streamFail(label)(err);
+    safeRender(renderStockViews);
+  }, {
+    max: WINDOW, confirmed: true,
+    onUnconfirmed({ fromCache }) {
+      state.ready[key] = false;
+      if (fromCache) {
+        previousAlerts = null;
+        safeRender(renderStockViews);
+      }
+    }
+  });
+}
 
 async function subscribeAll() {
   stopStreams();
   try {
     unsubs = await Promise.all([
-      watchCol(COL.orders, (rows) => {
-        state.orders = rows;
-        state.edge.orders = edgeOf(rows);
-        state.ready.orders = true;
-        setLive(true);
-        renderAll();
-        backfillLifecycle();
-        dispatchEvent(new CustomEvent("bt:admin-orders", { detail: rows }));
-      }, streamFail("commandes"), { max: WINDOW }),
+      watchStockSource("orders", "commandes"),
       watchCol(COL.quotes, (rows) => {
         state.quotes = rows;
         renderAll();
@@ -422,12 +453,7 @@ async function subscribeAll() {
         state.products = rows.filter((r) => r.id).sort((a, b) => String(a.id).localeCompare(String(b.id)));
         renderAll();
       }, streamFail("produits")),
-      watchCol(COL.supplies, (rows) => {
-        state.supplies = rows;
-        state.edge.supplies = edgeOf(rows);
-        state.ready.supplies = true;
-        renderAll();
-      }, streamFail("achats"), { max: WINDOW }),
+      watchStockSource("supplies", "achats"),
       watchCategories((rows) => {
         state.categories = rows.sort((a, b) =>
           (num(a.order) - num(b.order)) || String(a.name).localeCompare(String(b.name), "fr"));
@@ -452,7 +478,13 @@ async function subscribeAll() {
         renderAll();
       }, (err) => {
         console.warn("Flux historique du stock :", err);
+        state.ready.stockHistory = false;
+        historyError = err?.message || "flux indisponible";
+        renderHistoryStatus();
         toast("Historique du stock indisponible : " + (err?.message || "vérifiez les règles Firestore."), "bi-exclamation-triangle");
+      }, () => {
+        state.ready.stockHistory = false;
+        renderHistoryStatus();
       })
     ]);
     setLive(true);
@@ -462,6 +494,9 @@ async function subscribeAll() {
 }
 
 function stopStreams() {
+  state.ready = { orders: false, supplies: false, archives: false, stockHistory: false };
+  stockPages = {};
+  previousAlerts = null;
   unsubs.forEach((u) => { try { u(); } catch { /* déjà fermé */ } });
   unsubs = [];
 }
@@ -473,15 +508,10 @@ function safeRender(fn) {
 }
 
 function renderAll() {
-  const stock = stockTable();
   $("#navOrders").textContent   = state.orders.filter(isActive).length;
   $("#navQuotes").textContent   = state.quotes.filter((q) => q.status === "nouveau").length;
   $("#navProducts").textContent = state.products.length || PRODUCTS.length;
   $("#navCats").textContent     = state.categories.length || ROOMS.length;
-  /* Comme ses voisins, le badge annonce un volume : le nombre de
-     matières suivies. Le rouge, lui, signale ce qui manque.        */
-  $("#navStock").textContent    = stock.length;
-  $("#navStock").classList.toggle("alert", stock.some((r) => r.state !== "ok"));
 
   /* Pastilles de la barre d'onglets mobile : ce qui attend l'atelier. */
   const badge = (sel, n, text = String(n)) => {
@@ -494,13 +524,10 @@ function renderAll() {
     }
   };
   badge("#tabOrders", state.orders.filter(isActive).length);
-  const worst = stock.some((r) => r.state === "out") ? "out" : stock.some((r) => r.state === "low") ? "low" : "";
-  badge("#tabStock", worst ? 1 : 0, "!");
-  $("#tabStock")?.classList.toggle("bad", worst === "out");
   badge("#tabMore", state.quotes.filter((q) => q.status === "nouveau").length);
 
-  [renderToday, renderOverview, renderOrders, renderQuotes, renderProducts, renderCategories,
-    renderStock, renderRevenue, renderArchives, refreshOpenForms].forEach(safeRender);
+  [renderStockViews, renderOverview, renderOrders, renderQuotes, renderProducts, renderCategories,
+    renderSupplies, renderRevenue, renderArchives, refreshOpenForms].forEach(safeRender);
   scheduleArchiveSync();
   scheduleStockHistorySync();
 }
@@ -537,7 +564,7 @@ function goTo(view) {
   $("#viewSub").textContent = VIEWS[view][1];
   document.body.classList.remove("nav-open");
   $(".adm-body").scrollTo?.({ top: 0 });
-  scrollTo({ top: 0, behavior: "smooth" });
+  scrollTo({ top: 0, behavior: motionOk() ? "smooth" : "auto" });
   dispatchEvent(new CustomEvent("bt:admin-view", { detail: view }));
 }
 
@@ -593,7 +620,7 @@ const DAY_MS = 86400000;
 const daysSince = (iso) => Math.max(0, Math.floor((Date.now() - new Date(iso)) / DAY_MS));
 let todoActions = [];
 
-function todoItems() {
+function todoItems(stockAlerts) {
   const items = [];
   const active = state.orders.filter(isActive);
   const names = (rows) => rows.slice(0, 3).map((o) => o.customer?.name).filter(Boolean).join(", ");
@@ -617,7 +644,7 @@ function todoItems() {
   if (quotes.length) items.push({ tone: "hot", icon: "bi-chat-square-heart", title: `${plural(quotes.length, "demande")} de devis sans réponse`,
     sub: quotes.slice(0, 3).map((q) => q.name).filter(Boolean).join(", "), go: { view: "quotes", quote: "nouveau" } });
 
-  stockTable().filter((r) => r.state !== "ok").slice(0, 3).forEach((r) => {
+  stockAlerts.slice(0, 3).forEach((r) => {
     const left = Math.round(Math.max(0, r.left) * 100) / 100;
     items.push({ tone: r.state === "out" ? "bad" : "warn", icon: "bi-box-seam",
       title: r.state === "out" ? `${r.label} : rupture de stock` : `${r.label} : bientôt épuisé`,
@@ -640,7 +667,7 @@ function todoItems() {
   return items;
 }
 
-function renderToday() {
+function renderToday(stockAlerts) {
   const box = $("#todoList");
   if (!box) return;
   const d = new Date(), h = d.getHours();
@@ -650,7 +677,7 @@ function renderToday() {
   const today = isoDay(d);
   const mine = state.orders.filter((o) => isoDay(o.createdAt) === today && o.status !== "annulee");
   const cash = mine.reduce((a, o) => a + num(o.total), 0);
-  const items = todoItems();
+  const items = todoItems(stockAlerts);
   todoActions = items.map((i) => i.go);
   $("#todaySub").textContent = mine.length
     ? `${plural(mine.length, "commande")} aujourd'hui · ${money(Math.round(cash))}`
@@ -678,6 +705,7 @@ $("#todoList")?.addEventListener("click", (e) => {
   if (!go) return;
   if (go.view === "orders") state.orderFilter = go.filter || "";
   if (go.view === "quotes" && go.quote) $("#quoteFilter").value = go.quote;
+  if (go.view === "stock") alertsOnly = true;
   goTo(go.view);
   renderAll();
 });
@@ -2038,7 +2066,8 @@ $("#pShape").innerHTML = Object.keys(SHAPES)
 const SHAPE_LABEL = {
   heart: "Cœur", rose: "Rose", couple: "Couple", story: "Notre histoire", gamepad: "Manette", headset: "Casque",
   sakura: "Sakura", torii: "Torii", tree: "Arbre", name: "Prénom", ayat: "Croissant", mosque: "Mosquée",
-  rings: "Alliances", tunisia: "Tunisie", clock: "Horloge"
+  rings: "Alliances", tunisia: "Tunisie", clock: "Horloge", orbit: "Planète", summit: "Sommets",
+  sprout: "Feuillage", home: "Maison", jewel: "Diamant", melody: "Mélodie", star: "Étoile", wave: "Horizon"
 };
 const BADGE_IDEAS = ["Best-seller", "Nouveau", "Coup de cœur", "Édition limitée", "Exclusif"];
 const roomFor = (cat) => ROOMS.find((r) => r.key === cat) || ROOMS[0];
@@ -2046,6 +2075,103 @@ let prodDirty = false;
 let prodSaved = false;
 let blurbIdea = 0;
 let previewArtKey = "";
+
+/* La recherche ne modifie pas la fiche. Une valeur vide suit l'univers,
+   même s'il change d'icône après la publication du produit. */
+function iconPicker(grid, autoLabel, onPick) {
+  const box = grid.closest("details");
+  const summary = $("summary", box);
+  summary.insertAdjacentHTML("beforeend", '<span class="ico-selected" aria-live="polite"></span>');
+  grid.insertAdjacentHTML("beforebegin", `
+    <div class="ico-tools">
+      <div class="search-bt"><i class="bi bi-search"></i>
+        <input type="search" autocomplete="off" placeholder="Filtrer…" aria-label="Rechercher une icône" aria-controls="${grid.id}">
+      </div>
+      <button type="button" class="mini-chip" data-auto><i class="bi bi-arrow-counterclockwise"></i> ${autoLabel}</button>
+    </div>
+    <small class="ico-info muted"></small>`);
+  const search = $("input", box);
+  const auto = $("[data-auto]", box);
+  grid.innerHTML = ITEM_ICONS.map((i) => `
+    <button type="button" class="ico-opt" data-icon="${i.key}" aria-pressed="false" title="${esc(i.n)}">
+      <i class="bi bi-${i.key}" aria-hidden="true"></i><span>${esc(i.n)}</span>
+    </button>`).join("");
+  grid.insertAdjacentHTML("afterend", '<small class="ico-empty muted" role="status"></small>');
+  const buttons = $$(".ico-opt", grid);
+  let key = "", fallback = "", changed = false;
+
+  function paint() {
+    const icon = itemIconOf(key || fallback);
+    $(".ico-selected", box).innerHTML = `<i class="bi bi-${icon.key}"></i>${key ? esc(icon.n) : autoLabel}`;
+    auto.classList.toggle("on", !key);
+    auto.setAttribute("aria-pressed", String(!key));
+    const query = fold(search.value.trim());
+    let first, selected;
+    buttons.forEach((b, i) => {
+      const item = ITEM_ICONS[i];
+      const on = item.key === key;
+      b.hidden = !fold(`${item.n} ${item.key}`).includes(query);
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", String(on));
+      b.tabIndex = -1;
+      if (!b.hidden) {
+        first ||= b;
+        if (on) selected = b;
+      }
+    });
+    if (first) (selected || first).tabIndex = 0;
+    $(".ico-empty", box).textContent = first ? "" : "Aucune icône trouvée. Essayez un autre mot.";
+  }
+
+  function choose(next) {
+    if (key === next) return;
+    key = next;
+    changed = true;
+    paint();
+    onPick();
+  }
+  auto.addEventListener("click", () => choose(""));
+  grid.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-icon]");
+    if (b) choose(b.dataset.icon);
+  });
+  search.addEventListener("input", (e) => { e.stopPropagation(); paint(); grid.scrollTop = 0; });
+  search.addEventListener("change", (e) => e.stopPropagation());
+  search.addEventListener("keydown", (e) => {
+    if (!["Enter", "ArrowDown"].includes(e.key) || e.isComposing) return;
+    e.preventDefault();
+    $(".ico-opt:not([hidden])", grid)?.focus();
+  });
+  grid.addEventListener("keydown", (e) => {
+    const cols = getComputedStyle(grid).gridTemplateColumns.split(" ").length;
+    const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: cols, ArrowUp: -cols }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const visible = buttons.filter((b) => !b.hidden);
+    const i = visible.indexOf(e.target);
+    visible[Math.min(visible.length - 1, Math.max(0, i + step))]?.focus();
+  });
+  return {
+    get value() { return key; },
+    get changed() { return changed; },
+    reset(value) {
+      key = iconKey(value);
+      changed = false;
+      search.value = "";
+      grid.scrollTop = 0;
+    },
+    sync(defaultIcon, lamp) {
+      fallback = defaultIcon;
+      box.open = !lamp;
+      $(".ico-info", box).textContent = lamp
+        ? "Emblème de la boutique. Le motif gravé reste inchangé."
+        : "Sans socle : cette icône remplace la photo si elle manque.";
+      paint();
+    }
+  };
+}
+
+const productIcons = iconPicker($("#pIcons"), "Univers", () => { prodDirty = true; paintProdForm(); });
 
 /* Référence suivante : bt-16 après bt-15, sans jamais réutiliser un numéro. */
 function nextRef() {
@@ -2169,8 +2295,9 @@ function draftPricing() {
 function paintPreview() {
   const cat = $("#pCat").value;
   const lamp = isLamp({ cat });
-  const cover = draftShots.find((s) => s.src)?.src || "";
-  const artKey = `${cat}|${$("#pShape").value}|${cover.length}:${cover.slice(-24)}`;
+  const icon = productIcons.value || roomIcon(cat);
+  const cover = draftShots.find((s) => s.src)?.src || (!editingCover.id && editingCover.data) || "";
+  const artKey = `${cat}|${lamp}|${icon}|${$("#pShape").value}|${cover.length}:${cover.slice(-24)}`;
   if (artKey !== previewArtKey) {
     previewArtKey = artKey;
     const room = roomFor(cat);
@@ -2178,13 +2305,13 @@ function paintPreview() {
     $("#pPreview").dataset.art = "1";
     $("#pPreview").innerHTML = `
       <div class="pv-art">${cover ? `<img src="${esc(cover)}" alt="">`
-        : lamp ? lampSvg({ shape: SHAPES[$("#pShape").value] ? $("#pShape").value : room.shape, ...skin }) : itemSvg({ icon: roomIcon(cat), ...skin })}</div>
+        : lamp ? lampSvg({ shape: SHAPES[$("#pShape").value] ? $("#pShape").value : room.shape, ...skin }) : itemSvg({ icon, ...skin })}</div>
       <div class="pv-body"></div><span class="pv-tag">Aperçu boutique</span>`;
   }
   const { live, strike, off, promo } = draftPricing();
   const badge = promo ? ($("#pPromoLabel").value.trim() || (off ? `−${off}%` : "Promo")) : $("#pBadge").value.trim();
   $(".pv-body", $("#pPreview")).innerHTML = `
-    <span class="pv-cat">${esc(cat)}${badge ? ` · <b class="pv-badge${promo ? " hot" : ""}">${esc(badge)}</b>` : ""}</span>
+    <span class="pv-cat"><i class="bi bi-${icon}"></i> ${esc(cat)}${badge ? ` · <b class="pv-badge${promo ? " hot" : ""}">${esc(badge)}</b>` : ""}</span>
     <b class="pv-name">${esc($("#pName").value.trim() || "Nom du produit")}</b>
     ${$("#pAr").value.trim() ? `<span class="pv-ar" dir="rtl">${esc($("#pAr").value.trim())}</span>` : ""}
     <span class="pv-price">${live ? money(live) : "— DT"}${strike ? ` <s>${money(strike)}</s>` : ""}</span>
@@ -2217,7 +2344,7 @@ function paintProdForm() {
   const id = $("#pId").value.trim().toLowerCase().replace(/\s+/g, "-");
   const ok = {
     pSecMain: $("#pName").value.trim().length > 0 && price > 0 && /^[a-z0-9][a-z0-9-]{1,31}$/.test(id),
-    pSecLook: shots > 0,
+    pSecLook: shots > 0 || !!productIcons.value || !isLamp({ cat }),
     pSecText: n >= 20
   };
   $$("#pSteps [data-jump]").forEach((b) => b.classList.toggle("done", !!ok[b.dataset.jump]));
@@ -2250,14 +2377,11 @@ prodModalEl.addEventListener("hide.bs.modal", (e) => {
   if (prodDirty && !prodSaved && !confirm("Quitter sans enregistrer cette fiche ?")) e.preventDefault();
 });
 
-/* Le motif gravé n'a de sens que pour une lampe LED : un article
-   d'un univers « autre produit » prend l'icône de son univers.     */
 function syncProductKind() {
   const lamp = isLamp({ cat: $("#pCat").value });
   $("#pShapeBox").hidden = !lamp;
-  $("#pKindHint").hidden = lamp;
-  if (!lamp) $("#pKindIcon").className = `bi bi-${roomIcon($("#pCat").value)}`;
-  else renderShapes();
+  productIcons.sync(roomIcon($("#pCat").value), lamp);
+  if (lamp) renderShapes();
 }
 $("#pCat").addEventListener("change", syncProductKind);
 
@@ -2265,7 +2389,8 @@ $("#pCat").addEventListener("change", syncProductKind);
 function catalogRows() {
   const byId = Object.fromEntries(state.products.map((p) => [p.id, p]));
   const base = PRODUCTS.map((p) => ({
-    id: p.id, name: p.name, ar: p.ar, cat: p.cat, shape: p.shape,
+    id: p.id, name: p.name, ar: p.ar, cat: p.cat, shape: p.shape, icon: p.icon,
+    images: p.images, cover: p.cover,
     price: p.price, old: p.old, badge: p.badge, rating: p.rating,
     blurb: p.blurb, active: true, _saved: false,
     ...(byId[p.id] ? { ...byId[p.id], _saved: true } : {})
@@ -2293,7 +2418,7 @@ function thumb(p) {
   const skin = { from: room.g[0], to: room.g[1], light: room.solid, line: room.line, still: true };
   return `<div class="prod-art">${isLamp(p)
     ? lampSvg({ shape: SHAPES[p.shape] ? p.shape : room.shape, ...skin })
-    : itemSvg({ icon: roomIcon(p.cat), ...skin })}</div>`;
+    : itemSvg({ icon: productIcon(p), ...skin })}</div>`;
 }
 
 function renderProducts() {
@@ -2301,7 +2426,7 @@ function renderProducts() {
   $("#productsBody").innerHTML = rows.length
     ? rows.map((p) => `
       <tr>
-        <td data-label="Lampe">
+        <td data-label="Produit">
           <div class="d-flex align-items-center gap-3">
             ${thumb(p)}
             <div class="min-w-0">
@@ -2311,7 +2436,7 @@ function renderProducts() {
           </div>
         </td>
         <td class="ref" data-label="Référence">${esc(p.id)}</td>
-        <td class="muted" data-label="Univers">${esc(p.cat || "—")}</td>
+        <td class="muted" data-label="Univers"><i class="bi bi-${productIcon(p)}"></i> ${esc(p.cat || "—")}</td>
         <td class="num fw-bold" data-label="Prix">${money(num(p.price))}</td>
         <td class="num" data-label="Promo">${p.promo
             ? `<span class="pill promo"><i class="bi bi-tags-fill"></i>${money(promoPriceOf(p))}</span>`
@@ -2341,8 +2466,9 @@ function fillCatSelect() {
     ? `<optgroup label="Lampes LED · avec socle">${lampRooms.map(opt).join("")}</optgroup>` +
       `<optgroup label="Autres articles · sans socle">${itemRooms.map(opt).join("")}</optgroup>`
     : ROOMS.map(opt).join("");
-  $("#pCat").dataset.sig = ROOMS.map((r) => `${r.key}:${r.lamp}`).join("|");
+  $("#pCat").dataset.sig = roomsSig();
 }
+const roomsSig = () => ROOMS.map((r) => `${r.key}:${r.lamp}:${r.icon}`).join("|");
 
 let refTouched = false;
 $("#pId").addEventListener("input", () => { refTouched = true; });
@@ -2350,12 +2476,12 @@ $("#pId").addEventListener("input", () => { refTouched = true; });
 /* Une saisie ouverte avant l'arrivée des données se met à jour toute
    seule (univers, référence suivante, catalogue), sans rien perdre. */
 let pickerSig = "";
-const catalogueSig = () => catalogue().map((p) => `${p.id}:${p.name}:${unitPrice(p)}:${String(p.cover || "").length}`).join("|");
+const catalogueSig = () => catalogue().map((p) => `${p.id}:${p.name}:${unitPrice(p)}:${productIcon(p)}:${String(p.cover || "").length}`).join("|");
 function refreshOpenForms() {
   if (orderModalEl.classList.contains("show") && `${catalogueSig()}§${$("#oFind").value}` !== pickerSig) renderPicker();
   if (!prodModalEl.classList.contains("show") || editingId) return;
   let changed = false;
-  if ($("#pCat").dataset.sig !== ROOMS.map((r) => `${r.key}:${r.lamp}`).join("|")) {
+  if ($("#pCat").dataset.sig !== roomsSig()) {
     const cur = $("#pCat").value;
     fillCatSelect();
     $("#pCat").value = ROOMS.some((r) => r.key === cur) ? cur : ROOMS[0].key;
@@ -2380,6 +2506,7 @@ function openProduct(p) {
 
   /* Les univers peuvent avoir changé depuis le dernier affichage. */
   fillCatSelect();
+  if (p?.cat && !ROOMS.some((r) => r.key === p.cat)) $("#pCat").add(new Option(p.cat, p.cat));
 
   $("#pId").value     = p?.id || nextRef();
   $("#pId").disabled  = !!p;
@@ -2387,6 +2514,7 @@ function openProduct(p) {
   $("#pName").value   = p?.name || "";
   $("#pCat").value    = p?.cat || ROOMS[0].key;
   $("#pShape").value  = SHAPES[p?.shape] ? p.shape : (ROOMS.find((r) => r.key === p?.cat)?.shape || "heart");
+  productIcons.reset(p?.icon);
   syncProductKind();
   $("#pPrice").value  = p?.price ?? "";
   $("#pOld").value    = p?.old || "";
@@ -2615,6 +2743,7 @@ $("#prodForm").addEventListener("submit", async (e) => {
     ar: $("#pAr").value.trim(),
     cat: $("#pCat").value,
     shape: $("#pShape").value,
+    ...(productIcons.changed ? { icon: productIcons.value } : {}),
     price: Number($("#pPrice").value),
     old: Number($("#pOld").value) || 0,
     rating: Math.min(5, Math.max(1, Number($("#pRating").value) || 5)),
@@ -2674,7 +2803,7 @@ $("#prodForm").addEventListener("submit", async (e) => {
     }
     record.images = kept.map((s) => s.id);
     record.cover = kept[0]?.src ? await coverOf(kept[0].src)
-      : (kept[0] && kept[0].id === editingCover.id ? editingCover.data : "");
+      : ((kept[0]?.id || null) === editingCover.id ? editingCover.data : "");
 
     await saveProduct(record);
   } catch (err) {
@@ -2732,16 +2861,11 @@ $("#prodDelete").addEventListener("click", async () => {
    tiennent la boutique ; le premier enregistré prend la main.        */
 const catModal = new bootstrap.Modal($("#catModal"));
 let editingCat = null;
-let catIcon = ITEM_ICONS[0].key;
+const categoryIcons = iconPicker($("#cIcons"), "Auto", paintCatPreview);
 let catIdx = 0;
 
 $("#cShape").innerHTML = Object.keys(SHAPES)
-  .map((k) => `<option value="${esc(k)}">${esc(k)}</option>`).join("");
-
-$("#cIcons").innerHTML = ITEM_ICONS.map((i) => `
-  <button type="button" class="ico-opt" data-icon="${esc(i.key)}" aria-pressed="false" title="${esc(i.n)}">
-    <i class="bi bi-${esc(i.key)}"></i><span>${esc(i.n)}</span>
-  </button>`).join("");
+  .map((k) => `<option value="${esc(k)}">${esc(SHAPE_LABEL[k] || k)}</option>`).join("");
 
 const byCatOrder = (a, b) => num(a.order) - num(b.order)
   || String(a.name).localeCompare(String(b.name), "fr");
@@ -2759,43 +2883,32 @@ function catArt(c, idx) {
 
 const kindTag = (c) => c.type === "other"
   ? `<span class="kind-tag item"><i class="bi bi-${esc(itemIconOf(c.icon).key)}"></i>Autre · sans socle</span>`
-  : `<span class="kind-tag lamp"><i class="bi bi-lightbulb"></i>Lampe LED · socle</span>`;
+  : `<span class="kind-tag lamp"><i class="bi bi-${iconKey(c.icon) || "lightbulb"}"></i>Lampe LED · socle</span>`;
 
 const catType = () => ($("input[name='cType']:checked")?.value === "other" ? "other" : "lamp");
 
 function paintCatPreview() {
   const c = {
     name: $("#cName").value.trim() || "Nouvel univers",
-    type: catType(), icon: catIcon, shape: $("#cShape").value
+    type: catType(), icon: categoryIcons.value, shape: $("#cShape").value
   };
   $("#cPreviewArt").innerHTML = catArt(c, catIdx);
   $("#cPreviewName").textContent = c.name;
   $("#cPreviewAr").textContent = $("#cAr").value.trim();
   $("#cPreviewNote").innerHTML = c.type === "other"
-    ? `<i class="bi bi-box-seam"></i> Vendu sans socle`
-    : `<i class="bi bi-lightbulb"></i> Socle au choix · Noir, Blanc, Effet Bois`;
+    ? `<i class="bi bi-${c.icon || "box-seam"}"></i> Vendu sans socle`
+    : `<i class="bi bi-${c.icon || "lightbulb"}"></i> Socle au choix · Noir, Blanc, Effet Bois`;
 }
 
 /* Lampe → silhouette gravée ; autre produit → icône. */
 function syncCatKind() {
   const other = catType() === "other";
   $("#cShapeBox").hidden = other;
-  $("#cIconBox").hidden = !other;
-  $$("#cIcons .ico-opt").forEach((b) => {
-    const on = b.dataset.icon === catIcon;
-    b.classList.toggle("active", on);
-    b.setAttribute("aria-pressed", String(on));
-  });
+  categoryIcons.sync(other ? "box-seam" : "lightbulb", !other);
   paintCatPreview();
 }
 
 $$("input[name='cType']").forEach((r) => r.addEventListener("change", syncCatKind));
-$("#cIcons").addEventListener("click", (e) => {
-  const b = e.target.closest(".ico-opt");
-  if (!b) return;
-  catIcon = b.dataset.icon;
-  syncCatKind();
-});
 ["#cName", "#cAr"].forEach((s) => $(s).addEventListener("input", paintCatPreview));
 $("#cShape").addEventListener("change", paintCatPreview);
 
@@ -2848,7 +2961,7 @@ function openCategory(c) {
 
   const other = c?.type === "other";
   $(`input[name='cType'][value='${other ? "other" : "lamp"}']`).checked = true;
-  catIcon = other ? itemIconOf(c.icon).key : ITEM_ICONS[0].key;
+  categoryIcons.reset(c?.icon);
   const sorted = [...state.categories].sort(byCatOrder);
   catIdx = c ? Math.max(0, sorted.findIndex((x) => x.key === c.key)) : sorted.length;
   syncCatKind();
@@ -2883,7 +2996,7 @@ $("#catForm").addEventListener("submit", async (e) => {
     key, name,
     ar: $("#cAr").value.trim(),
     type,
-    icon: type === "other" ? catIcon : "",
+    ...(!editingCat || categoryIcons.changed ? { icon: categoryIcons.value } : {}),
     shape: $("#cShape").value,
     order: num($("#cOrder").value),
     active: $("#cActive").checked
@@ -2954,7 +3067,108 @@ const supplyKind = (key) => SUPPLY_KINDS.find((k) => k.key === key) || SUPPLY_KI
 /* Matières encore proposées à la saisie (l'historique garde les autres). */
 const LIVE_KINDS = SUPPLY_KINDS.filter((k) => !k.legacy);
 
-const producedOrders = () => state.orders.filter((o) => CONSUMING_STATUS.includes(o.status));
+/* Les relevés et la boutique ne dépendent jamais des préférences locales. */
+const STOCK_ALERT_KEY = "beteech.admin.stock-alerts.v1";
+const DEFAULT_ALERTS = {
+  enabled: true, out: true, min: true, runway: true, limit: 3, forecast: true, banner: false,
+  muted: [], thresholds: {}
+};
+const ALERT_SWITCHES = {
+  enabled: "#saEnabled", out: "#saOut", min: "#saMin", runway: "#saRunway",
+  forecast: "#saForecast", banner: "#saBanner"
+};
+const validRunwayLimit = (n) => Number.isInteger(n) && n >= 0 && n <= 999;
+
+function readStockAlerts() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STOCK_ALERT_KEY));
+    if (!saved) return DEFAULT_ALERTS;
+    const settings = { ...DEFAULT_ALERTS };
+    for (const key of Object.keys(ALERT_SWITCHES)) {
+      if (typeof saved[key] === "boolean") settings[key] = saved[key];
+    }
+    if (validRunwayLimit(saved.limit)) settings.limit = saved.limit;
+    if (Array.isArray(saved.muted)) settings.muted = saved.muted.filter((k) => typeof k === "string");
+    settings.thresholds = Object.fromEntries(Object.entries(saved.thresholds || {})
+      .filter(([, n]) => Number.isFinite(n) && n >= 0));
+    return settings;
+  } catch (err) {
+    console.warn("Réglages des alertes de stock illisibles, valeurs par défaut utilisées :", err);
+    return DEFAULT_ALERTS;
+  }
+}
+
+let stockPrefs = readStockAlerts();
+let previousAlerts = null;
+let alertsOnly = false;
+
+function syncAlertControls() {
+  $("#saRules").disabled = !$("#saEnabled").checked;
+  $("#saLimit").disabled = !$("#saRunway").checked;
+  $$("#saMaterials .field-bt").forEach((input) => {
+    input.disabled = !$("#saMin").checked || !$("input[type=checkbox]", input.parentElement).checked;
+  });
+}
+
+function fillAlertForm(settings) {
+  for (const [key, sel] of Object.entries(ALERT_SWITCHES)) $(sel).checked = settings[key];
+  $("#saLimit").value = settings.limit;
+  const rows = stockReady() ? stockTable() : [];
+  const kinds = SUPPLY_KINDS.filter((k) => !k.legacy || rows.some((r) => r.key === k.key));
+  $("#saMaterials").innerHTML = kinds.map(({ key, label }) => {
+    const row = rows.find((r) => r.key === key);
+    return `<div class="stock-rule" data-material="${esc(key)}">
+      <label class="switch-row"><input class="form-check-input" type="checkbox" role="switch"${settings.muted.includes(key) ? "" : " checked"}>
+        <span><b>${esc(label)}</b>${row ? `<small>Restant : ${fmtQty(row.left)} ${esc(unitOf(row.left, row.unit))}</small>` : ""}</span></label>
+      <input class="field-bt" type="number" min="0" step="any" inputmode="decimal" aria-label="Seuil en unités · ${esc(label)}"
+        placeholder="${row?.min || "Auto"}" value="${settings.thresholds[key] ?? ""}">
+    </div>`;
+  }).join("");
+  syncAlertControls();
+}
+
+$("#stockAlertModal").addEventListener("show.bs.modal", () => {
+  $(".stock-materials").open = false;
+  fillAlertForm(stockPrefs);
+});
+$("#stockAlertForm").addEventListener("change", syncAlertControls);
+$("#saMaterials").addEventListener("invalid", () => { $(".stock-materials").open = true; }, true);
+$("#saReset").addEventListener("click", () => fillAlertForm(DEFAULT_ALERTS));
+$("#stockAlertForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const settings = { muted: [], thresholds: {}, limit: $("#saLimit").valueAsNumber };
+  for (const [key, sel] of Object.entries(ALERT_SWITCHES)) settings[key] = $(sel).checked;
+  if (!validRunwayLimit(settings.limit)) settings.limit = stockPrefs.limit;
+  for (const el of $$("#saMaterials [data-material]")) {
+    const key = el.dataset.material;
+    if (!$("input[type=checkbox]", el).checked) settings.muted.push(key);
+    const input = $(".field-bt", el);
+    if (input.value && input.valueAsNumber >= 0) settings.thresholds[key] = input.valueAsNumber;
+  }
+  stockPrefs = settings;
+  try {
+    localStorage.setItem(STOCK_ALERT_KEY, JSON.stringify(settings));
+    toast(settings.enabled ? "Réglages de stock enregistrés sur cet appareil" : "Alertes de stock en pause sur cet appareil",
+      settings.enabled ? "bi-bell" : "bi-bell-slash");
+  } catch {
+    toast("Stockage local indisponible : réglages appliqués pour cette page uniquement.", "bi-exclamation-triangle");
+  }
+  bootstrap.Modal.getInstance($("#stockAlertModal")).hide();
+  applyStockPreferences();
+});
+
+function applyStockPreferences() {
+  alertsOnly = false;
+  previousAlerts = stockReady() ? alertLevels(stockTable().map(stockViewRow)) : null;
+  renderStockViews();
+}
+addEventListener("storage", (e) => {
+  if (e.key !== STOCK_ALERT_KEY && e.key !== null) return;
+  stockPrefs = readStockAlerts();
+  if (!$("#shell").classList.contains("d-none")) applyStockPreferences();
+});
+
+const producedOrders = () => stockSource("orders").filter((o) => CONSUMING_STATUS.includes(o.status));
 
 /* Date à laquelle la commande a puisé dans le magasin : son entrée en
    production si on la connaît, sinon son dernier statut ou sa date. */
@@ -2968,10 +3182,9 @@ function consumptionTimeline() {
     .sort((a, b) => a.at.localeCompare(b.at));
 }
 
-function production() {
-  const timeline = consumptionTimeline();
+function production(timeline = consumptionTimeline()) {
   const items = timeline.reduce((a, e) => a + e.items, 0);
-  return { orders: timeline.length, items, perOrder: timeline.length ? items / timeline.length : 1 };
+  return { orders: timeline.length, items, perOrder: items && timeline.length ? items / timeline.length : 1 };
 }
 
 /* `until` (ISO, exclusif) rejoue le magasin tel qu'il était à cette date :
@@ -2980,12 +3193,10 @@ function stockRows(until = "") {
   const before = (at) => !until || String(at || "") < until;
   const timeline = consumptionTimeline().filter((e) => before(e.at));
   const lastUse = timeline.length ? timeline[timeline.length - 1].at : "";
-  const used = until
-    ? { perOrder: timeline.length ? timeline.reduce((a, e) => a + e.items, 0) / timeline.length : 1 }
-    : production();
+  const used = production(timeline);
 
-  const byKind = {};
-  state.supplies.filter((s) => before(s.createdAt)).forEach((s) => {
+  const byKind = Object.create(null);
+  stockSource("supplies").filter((s) => before(s.createdAt)).forEach((s) => {
     const key = s.kind || "autre";
     (byKind[key] || (byKind[key] = [])).push(s);
   });
@@ -3003,7 +3214,7 @@ function stockRows(until = "") {
     const events = [
       ...buys.map((s) => ({ at: String(s.createdAt || ""), buy: s })),
       ...timeline.map((e) => ({ at: e.at, use: e }))
-    ].sort((a, b) => a.at.localeCompare(b.at) || (a.buy ? -1 : 1));
+    ].sort((a, b) => a.at.localeCompare(b.at) || Number(!!b.buy) - Number(!!a.buy));
 
     let stock = 0, qty = 0, spent = 0, out = 0, missing = 0, before = 0, fresh = 0;
     let unit = def.unit, min = 0, perItem = def.perItem, perOrder = def.perOrder;
@@ -3037,22 +3248,24 @@ function stockRows(until = "") {
       missing += need - take;
     });
 
-    const left = stock;
+    /* Des dixièmes consommés successivement ne doivent pas laisser
+       une quantité fantôme (ni une fausse rupture au réassort). */
+    const left = Number(stock.toFixed(8));
+    missing = Number(missing.toFixed(8));
     const avg = qty ? spent / qty : 0;
     /* Autonomie estimée sur le rythme réel de cette finition. */
-    const perCommande = perItem * (orders ? lamps / orders : used.perOrder) + perOrder;
+    const perCommande = perItem * (orders && lamps ? lamps / orders : used.perOrder) + perOrder;
     const tracked = perCommande > 0;
-    const runway = tracked ? Math.floor(Math.max(0, left) / perCommande) : null;
-
-    let st = "ok";
-    if (tracked && (left <= 0 || missing > 0)) st = "out";
-    else if (tracked && ((min && left <= min) || (runway !== null && runway <= 3))) st = "low";
-    else if (!tracked && min && left <= min) st = "low";
+    const runway = tracked ? Math.floor(Math.max(0, left) / perCommande + 1e-9) : null;
+    /* Un manque passé est une information historique, pas un retrait
+       sur les lots achetés ensuite. Même arrondi que la boutique. */
+    const empty = def.socle ? Math.round(left) <= 0 : left <= 0 && (tracked || min > 0);
+    const low = (min > 0 && left <= min) || (runway !== null && runway <= DEFAULT_ALERTS.limit);
 
     return {
       key, label: def.label, icon: def.icon, socle: def.socle || "", unit, min, perItem, perOrder,
       qty, spent, out, left, avg, missing, before, fresh, lamps,
-      value: Math.max(0, left) * avg, runway, tracked, state: st
+      value: Math.max(0, left) * avg, runway, tracked, state: empty ? "out" : low ? "low" : "ok"
     };
   }).sort((a, b) => {
     const rank = { out: 0, low: 1, ok: 2 };
@@ -3061,9 +3274,8 @@ function stockRows(until = "") {
 }
 
 /* Coût matière réellement consommé, au prix moyen pondéré. */
-function materialCost() {
-  const used = production();
-  const consumed = stockRows().reduce((a, r) => a + r.out * r.avg, 0);
+function materialCost(rows, used) {
+  const consumed = rows.reduce((a, r) => a + r.out * r.avg, 0);
   return { consumed, perLamp: used.items ? consumed / used.items : 0 };
 }
 
@@ -3072,7 +3284,7 @@ function materialCost() {
    le strict nécessaire : pour chaque finition de socle, « commandable
    ou non ». Tant qu'aucun socle n'a jamais été acheté, le suivi reste
    inactif et les trois finitions restent proposées.                  */
-let publishedStock = "";
+const publishedStock = new Map();
 
 /* Disponibilité de chaque finition, telle que la boutique la verra. */
 function socleAvailability(rows = stockRows()) {
@@ -3091,11 +3303,16 @@ function socleAvailability(rows = stockRows()) {
 }
 
 function publishSocles(rows) {
-  const payload = socleAvailability(rows);
-  const sig = JSON.stringify(payload);
-  if (sig === publishedStock) return;
-  publishedStock = sig;
-  publishStock(payload).catch(() => { publishedStock = ""; });
+  const changed = socleAvailability(rows).filter((s) => {
+    const prev = publishedStock.get(s.key);
+    return !prev || prev.left !== s.left || prev.tracked !== s.tracked || prev.available !== s.available;
+  });
+  if (!changed.length) return;
+  changed.forEach((s) => publishedStock.set(s.key, s));
+  publishStock(changed).catch((err) => {
+    changed.forEach((s) => { if (publishedStock.get(s.key) === s) publishedStock.delete(s.key); });
+    toast(`Disponibilité non publiée : ${err?.message || "relancez le flux."}`, "bi-exclamation-triangle");
+  });
 }
 
 /* Lignes affichées : le magasin réel, précédé des finitions grisées en
@@ -3116,14 +3333,103 @@ function stockTable(rows = stockRows()) {
   return [...blind, ...rows];
 }
 
-function renderStock() {
-  const rows = stockRows();
-  const table = stockTable(rows);
-  const used = production();
-  const { consumed, perLamp } = materialCost();
-  const alerts = table.filter((r) => r.state !== "ok").length;
+/* Une seule alerte par matière. Une rupture désactivée ne doit jamais
+   revenir déguisée en autonomie faible ou en conseil de réassort. */
+function stockViewRow(row) {
+  const min = stockPrefs.thresholds[row.key] ?? row.min;
+  const out = row.state === "out";
+  const byMin = min > 0 && row.left <= min;
+  const byRunway = row.runway != null && row.runway <= stockPrefs.limit;
+  const watched = stockPrefs.enabled && !stockPrefs.muted.includes(row.key);
+  const active = watched && (out ? stockPrefs.out : (stockPrefs.min && byMin) || (stockPrefs.runway && byRunway));
+  return {
+    ...row, min, active, forecast: watched && stockPrefs.forecast && !out,
+    state: out ? "out" : byMin || byRunway ? "low" : "ok",
+    reason: !active || out ? "" : stockPrefs.min && byMin
+      ? `Seuil : ${fmtQty(min)} ${unitOf(min, row.unit)}` : `Autonomie ≤ ${plural(stockPrefs.limit, "commande")}`
+  };
+}
 
+const alertLevels = (table) => new Map(table.filter((r) => r.active).map((r) => [r.key, r.state]));
+
+/* Seuls les mouvements confirmés déclenchent une publication ou une bannière. */
+function stockChanged() {
+  if (!stockReady()) return;
+  const rows = stockRows();
   publishSocles(rows);
+  const table = stockTable(rows).map(stockViewRow);
+  if (stockPrefs.banner && previousAlerts) {
+    const fresh = table.filter((r) => r.active && (!previousAlerts.has(r.key) ||
+      (r.state === "out" && previousAlerts.get(r.key) !== "out")));
+    if (fresh.length) toast(fresh.map((r) => `${r.label} : ${STATE_BADGE[r.state][2]}`).join(" · "), "bi-bell");
+  }
+  previousAlerts = alertLevels(table);
+}
+
+function alertKpi(alerts) {
+  const out = alerts.filter((r) => r.state === "out").length;
+  const enabled = stockPrefs.enabled && stockReady();
+  return kpiCard({
+    icon: enabled ? "bi-bell" : "bi-bell-slash", label: "Alertes de réassort",
+    value: enabled ? alerts.length : "—", tone: out ? "bad" : alerts.length ? "warn" : "",
+    note: !stockReady() ? "Données incomplètes" : !enabled ? "En pause sur cet appareil"
+      : `${plural(out, "rupture")} · ${alerts.length - out} à réassortir`
+  });
+}
+
+function renderStockViews() {
+  const ready = stockReady();
+  const rows = ready ? stockRows() : [];
+  const table = stockTable(rows).map(stockViewRow).sort((a, b) =>
+    Number(b.active) - Number(a.active) || Number(b.state === "out") - Number(a.state === "out"));
+  const alerts = table.filter((r) => r.active);
+  const nav = $("#navStock"), tab = $("#tabStock");
+  nav.textContent = ready ? alerts.length || table.length : "—";
+  nav.classList.toggle("alert", alerts.length > 0);
+  nav.title = alerts.length ? plural(alerts.length, "alerte de stock") : plural(table.length, "matière");
+  tab.hidden = !alerts.length;
+  tab.textContent = alerts.length;
+  tab.setAttribute("aria-label", plural(alerts.length, "alerte de stock"));
+  tab.classList.toggle("bad", alerts.some((r) => r.state === "out"));
+  $("#stockSettings i").className = `bi bi-bell${stockPrefs.enabled ? "" : "-slash"}`;
+  $("#stockAlertsOnly").disabled = !ready || !stockPrefs.enabled;
+  $("#stockAll .n").textContent = ready ? table.length : "—";
+  $("#stockAlertsOnly .n").textContent = $("#stockAlertsOnly").disabled ? "—" : alerts.length;
+  $("#stockStatus").textContent = !ready ? "Alertes suspendues" : !stockPrefs.enabled ? "Alertes en pause"
+    : alerts.length ? plural(alerts.length, "alerte active", "alertes actives") : "Aucune alerte active";
+  renderToday(alerts);
+  renderStock(rows, table, alerts);
+  renderStockHistory(table);
+}
+
+function renderStock(rows, table, alerts) {
+  const ready = stockReady();
+  const filtered = alertsOnly && ready && stockPrefs.enabled;
+  for (const [sel, active] of [["#stockAll", !filtered], ["#stockAlertsOnly", filtered]]) {
+    $(sel).classList.toggle("active", active);
+    $(sel).setAttribute("aria-pressed", String(active));
+  }
+  const more = ["orders", "supplies"].find((key) => state.ready[key] && stockPages[key]?.partial);
+  $("#stockMore").hidden = !stockPages[more]?.loadMore;
+  if (more) {
+    const btn = $("#stockMore button");
+    btn.dataset.source = more;
+    btn.disabled = !!stockPages[more].loading;
+    btn.textContent = btn.disabled ? "Chargement…" : `Charger la suite des ${more === "orders" ? "commandes" : "achats"}`;
+    $("#stockMore small").textContent = `Sur demande · jusqu'à ${WINDOW + 1} documents par lot, suivis pendant cette session.`;
+  }
+  if (!ready) {
+    $("#stockKpis").innerHTML = "";
+    $("#stockHint").textContent = more
+      ? `Historique incomplet (${WINDOW + stockPages[more].older.length} ${more === "orders" ? "commandes" : "achats"}). Relevés et publication en pause pour protéger le stock.`
+      : "En attente des commandes et des achats confirmés.";
+    $("#stockBody").innerHTML = emptyRow(9, "bi-cloud-slash", more
+      ? "Le stock ne peut pas être calculé à partir d'un historique partiel."
+      : "Stock en attente de synchronisation.");
+    return;
+  }
+  const used = production();
+  const { consumed, perLamp } = materialCost(rows, used);
 
   /* Le magasin compte TOUS les achats ; la dépense, elle, est mensuelle. */
   const now = monthFigures(currentMonth());
@@ -3135,58 +3441,72 @@ function renderStock() {
     kpiCard({ icon: "bi-bag-dash",       label: "Achats ce mois-ci", value: money(Math.round(now.supplies)),
       note: `${plural(now.buys, "achat")} · ${money(Math.round(prev.supplies))} en ${monthShort(prev.key)}` }),
     kpiCard({ icon: "bi-calculator",     label: "Coût matière par lampe",  value: perLamp ? money(Math.round(perLamp * 10) / 10) : "—" }),
-    kpiCard({ icon: "bi-exclamation-triangle", label: "Alertes de réassort", value: alerts, tone: alerts ? "warn" : "" })
+    alertKpi(alerts)
   ].join("");
 
   $("#stockHint").textContent = used.orders
-    ? `${used.items} lampe${used.items > 1 ? "s" : ""} produite${used.items > 1 ? "s" : ""} sur ${used.orders} commande${used.orders > 1 ? "s" : ""} · ${money(Math.round(consumed))} de matière consommée · seuls les achats antérieurs à une commande sont décomptés`
-    : "Le magasin se décrémente dès qu'une commande passe en production, et uniquement avec les achats déjà enregistrés à cette date.";
+    ? `${plural(used.items, "lampe")} · ${plural(used.orders, "commande")} en production ou terminée${used.orders > 1 ? "s" : ""} · ${money(Math.round(consumed))} de matières consommées`
+    : "Les matières sont décomptées au passage en production.";
 
-  const badge = { ok: ["ok", "bi-check2-circle", "Disponible"], low: ["warn", "bi-exclamation-triangle", "À réassortir"], out: ["bad", "bi-x-octagon", "Rupture"] };
-
-  $("#stockBody").innerHTML = table.length
-    ? table.map((r) => {
-      const [tone, icon, label] = badge[r.state];
+  const visible = filtered ? alerts : table;
+  $("#stockBody").innerHTML = visible.length
+    ? visible.map((r) => {
+      const [tone, icon, label] = STATE_BADGE[r.state];
+      const quiet = !r.active && r.state !== "ok";
       return `
-      <tr>
-        <td data-label="Matière">
+      <tr class="stock-row${r.active ? ` ${tone}` : ""}">
+        <td class="lead" data-label="Matière">
           <div class="d-flex align-items-center gap-2">
-            <i class="bi ${r.icon}"></i>
+            <span class="mat-ico"><i class="bi ${r.icon}"></i></span>
             <div>
               <div class="fw-bold">${esc(r.label)}</div>
-              <div class="muted" style="font-size:.72rem">${esc(r.unit)}${r.tracked ? ` · ${r.perItem ? `${r.perItem}/lampe` : ""}${r.perItem && r.perOrder ? " + " : ""}${r.perOrder ? `${r.perOrder}/commande` : ""}` : " · hors suivi"}</div>
-              ${r.socle ? `<div class="muted" style="font-size:.7rem">${r.lamps} lampe${r.lamps > 1 ? "s" : ""} vendue${r.lamps > 1 ? "s" : ""} dans cette finition</div>` : ""}
+              <small>${esc(r.unit)}${r.tracked ? ` · ${r.perItem ? `${r.perItem}/lampe` : ""}${r.perItem && r.perOrder ? " + " : ""}${r.perOrder ? `${r.perOrder}/commande` : ""}` : " · hors suivi"}</small>
+              ${r.socle ? `<small>${plural(r.lamps, "lampe")} avec cette finition</small>` : ""}
             </div>
           </div>
         </td>
         <td class="num muted" data-label="Acheté">${fmtQty(r.qty)}</td>
         <td class="num" data-label="Consommé">
-          ${r.tracked ? `<span class="muted">${fmtQty(r.out)}</span>` : `<span class="muted">—</span>`}
-          ${r.before ? `<div class="muted" style="font-size:.7rem">${fmtQty(r.before)} avant 1<sup>er</sup> achat</div>` : ""}
-          ${r.missing ? `<div class="neg" style="font-size:.7rem">manque ${fmtQty(r.missing)}</div>` : ""}
+          <span>${r.tracked || r.out ? fmtQty(r.out) : "—"}
+          ${r.before ? `<small>${fmtQty(r.before)} avant 1<sup>er</sup> achat</small>` : ""}
+          ${r.missing ? `<small>Manque passé : ${fmtQty(r.missing)}</small>` : ""}</span>
         </td>
-        <td class="num fw-bold ${r.left <= 0 ? "neg" : ""}" data-label="Restant">
-          ${fmtQty(r.left)}
-          ${r.fresh ? `<div class="muted fw-normal" style="font-size:.7rem">dont ${fmtQty(r.fresh)} neuf</div>` : ""}
+        <td class="num stock-left" data-label="Restant">
+          <span><b>${fmtQty(r.left)}</b>${r.fresh ? `<small>dont ${fmtQty(r.fresh)} neuf</small>` : ""}</span>
         </td>
         <td class="num muted" data-label="Coût moyen">${money(Math.round(r.avg * 100) / 100)}</td>
         <td class="num" data-label="Valeur">${money(Math.round(r.value))}</td>
         <td data-label="Autonomie">${r.runway === null
             ? `<span class="muted">—</span>`
             : `<span class="muted">${r.runway} commande${r.runway > 1 ? "s" : ""}</span>`}</td>
-        <td data-label="État">
-          <span class="pill ${tone}"><i class="bi ${icon}"></i>${label}</span>
-          ${r.socle ? `<div class="muted" style="font-size:.7rem">${r.left > 0
-              ? "Proposé en boutique"
-              : "Grisé en boutique"}</div>` : ""}
+        <td class="stock-state" data-label="État">
+          <div><span class="pill ${quiet ? "" : tone}"><i class="bi ${quiet ? "bi-bell-slash" : icon}"></i>${quiet && r.state === "low" ? "Stock bas" : label}</span>
+          ${r.reason ? `<small>${esc(r.reason)}</small>` : ""}
+          ${r.socle ? `<small>${r.state === "out" ? "Grisé" : "Proposé"} en boutique</small>` : ""}</div>
         </td>
+        <td class="acts">${LIVE_KINDS.some((k) => k.key === r.key) ? `
+          <button type="button" class="icon-btn" data-buy-kind="${esc(r.key)}" title="Nouvel achat · ${esc(r.label)}" aria-label="Acheter · ${esc(r.label)}"><i class="bi bi-cart-plus"></i></button>` : ""}</td>
       </tr>`;
     }).join("")
-    : emptyRow(8, "bi-boxes", "Aucune matière achetée pour le moment.");
-
-  renderSupplies();
-  renderStockHistory();
+    : emptyRow(9, filtered ? "bi-check2-circle" : "bi-boxes", filtered
+      ? "Aucune alerte active. Choisissez « Tout » pour voir le stock." : "Aucune matière achetée pour le moment.");
 }
+
+$("#stockAll").addEventListener("click", () => { alertsOnly = false; renderStockViews(); });
+$("#stockAlertsOnly").addEventListener("click", () => { alertsOnly = true; renderStockViews(); });
+$("#stockMore button").addEventListener("click", (e) => {
+  const page = stockPages[e.currentTarget.dataset.source];
+  if (!page?.loadMore || page.loading) return;
+  page.loading = true;
+  e.currentTarget.disabled = true;
+  e.currentTarget.textContent = "Chargement…";
+  page.loadMore();
+});
+$("#stockBuy").addEventListener("click", () => openSupply(null));
+$("#stockBody").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-buy-kind]");
+  if (b) openSupply(null, b.dataset.buyKind);
+});
 
 const fmtQty = (n) => (Number.isInteger(n) ? String(n) : (Math.round(n * 100) / 100).toLocaleString("fr-FR"));
 
@@ -3234,7 +3554,7 @@ function buildStockSnapshot(month) {
   const consumed = (r) => num(r?.out) + num(r?.missing) + num(r?.before);
 
   const inMonth = (at) => monthKey(at) === month;
-  const purchases = state.supplies.filter((s) => inMonth(s.createdAt));
+  const purchases = stockSource("supplies").filter((s) => inMonth(s.createdAt));
   const bought = {};
   purchases.forEach((s) => { const k = s.kind || "autre"; bought[k] = num(bought[k]) + num(s.qty); });
   const events = consumptionTimeline().filter((e) => inMonth(e.at));
@@ -3267,15 +3587,17 @@ function buildStockSnapshot(month) {
    tronquer les plus anciens : ceux-là ne sont pas reconstitués).    */
 function historyMonths() {
   const now = currentMonth();
+  const floor = shiftMonth(now, -(HISTORY_MAX_MONTHS - 1));
+  if (!stockReady()) {
+    const saved = state.stockHistory.map((r) => r.month).filter((m) => m >= floor && m < now);
+    return [...new Set([...saved, now])].sort();
+  }
   const dates = [
-    ...state.supplies.map((s) => monthKey(s.createdAt)),
+    ...stockSource("supplies").map((s) => monthKey(s.createdAt)),
     ...consumptionTimeline().map((e) => monthKey(e.at)),
     ...state.stockHistory.map((r) => r.month)
   ].filter(Boolean).sort();
   let first = dates[0] || now;
-  const edge = [state.edge.orders, state.edge.supplies].filter(Boolean).sort().pop();
-  if (edge && first <= edge) first = shiftMonth(edge, 1);
-  const floor = shiftMonth(now, -(HISTORY_MAX_MONTHS - 1));
   if (first < floor) first = floor;
   const list = [];
   for (let m = first; m <= now; m = shiftMonth(m, 1)) list.push(m);
@@ -3289,15 +3611,16 @@ function scheduleStockHistorySync(delay = 2500) {
 
 async function syncStockHistory() {
   if (historySyncing) return;
-  if (!state.ready.orders || !state.ready.supplies || !state.ready.stockHistory) return;
+  if (!stockReady() || !state.ready.stockHistory) return;
   historySyncing = true;
   renderHistoryStatus();
   const known = Object.fromEntries(state.stockHistory.map((r) => [r.month, r]));
   const now = currentMonth();
   try {
     for (const month of historyMonths()) {
+      if (!stockReady() || !state.ready.stockHistory) return;
       const rec = known[month];
-      if (month < now && rec?.status === "clôturé") continue;   // figé
+      if (rec?.status === "clôturé") continue;   // figé
       const snap = buildStockSnapshot(month);
       const closing = month < now;
       if (!closing && rec?.sig === snap.sig) continue;          // rien n'a bougé
@@ -3325,12 +3648,14 @@ async function syncStockHistory() {
 /* Le changement de mois arrive aussi console ouverte. */
 setInterval(() => scheduleStockHistorySync(0), 10 * 60 * 1000);
 
-/* Relevé à afficher : celui de Firestore, ou à défaut le calcul direct. */
+/* Le relevé courant peut être en retard sur le dernier mouvement. */
 function historyRecord(month) {
   const saved = state.stockHistory.find((r) => r.month === month);
-  if (saved) return saved;
-  if (!state.ready.orders || !state.ready.supplies) return null;
-  return { month, ...buildStockSnapshot(month), status: month < currentMonth() ? "clôturé" : "en cours", source: "calcul", pending: true };
+  if (saved && (month < currentMonth() || saved.status === "clôturé")) return saved;
+  if (!stockReady()) return null;
+  const snap = buildStockSnapshot(month);
+  if (saved?.sig === snap.sig) return saved;
+  return { month, ...snap, status: month < currentMonth() ? "clôturé" : "en cours", source: "calcul", pending: true };
 }
 
 const unitOf = (n, unit) => (Math.abs(num(n)) > 1 && unit && !/[sx]$/.test(unit) ? `${unit}s` : unit || "");
@@ -3349,6 +3674,7 @@ function renderHistoryStatus() {
   let tone = "ok", icon = "bi-cloud-check", text = "Enregistrement automatique actif";
   if (historySyncing) { tone = "busy"; icon = "bi-arrow-repeat"; text = "Synchronisation de l'historique…"; }
   else if (historyError) { tone = "bad"; icon = "bi-cloud-slash"; text = `Historique non synchronisé : ${historyError}`; }
+  else if (!stockReady() || !state.ready.stockHistory) { tone = "busy"; icon = "bi-hourglass-split"; text = "En attente de données complètes"; }
   else if (historyLastSync) text = `Synchronisé ${relTime(historyLastSync)}`;
   el.className = `history-sync ${tone}`;
   el.innerHTML = `<i class="bi ${icon}"></i><span>${esc(text)}</span>`;
@@ -3359,13 +3685,14 @@ const STATE_BADGE = {
   low: ["warn", "bi-exclamation-triangle", "À réassortir"],
   out: ["bad", "bi-x-octagon", "Rupture"]
 };
+const liveRecord = (r) => r.month === currentMonth() && r.status !== "clôturé";
 
 /* Analyse lisible du mois : tendances, ruptures et commandes conseillées. */
 function historyInsights(rec, prev) {
   const tips = [];
   const t = rec.totals || {};
   const rows = Array.isArray(rec.rows) ? rec.rows : [];
-  const live = rec.month === currentMonth();
+  const live = liveRecord(rec);
   const prevRows = Object.fromEntries((prev?.rows || []).map((r) => [r.key, r]));
 
   if (prev) {
@@ -3384,10 +3711,15 @@ function historyInsights(rec, prev) {
   if (top) tips.push({ tone: "info", icon: "bi-fire",
     text: `Matière la plus consommée : <b>${esc(top.label)}</b> (${fmtQty(top.used)} ${esc(unitOf(top.used, top.unit))}${prevRows[top.key] ? `, contre ${fmtQty(prevRows[top.key].used)} le mois précédent` : ""}).` });
 
+  rows.filter((r) => r.state === "out" && (!live || r.active)).forEach((r) => tips.push({ tone: "bad", icon: "bi-x-octagon",
+    text: `<b>${esc(r.label)}</b> ${live
+      ? `est en rupture${supplyKind(r.key).socle ? " : la finition est grisée en boutique" : ""}`
+      : "était en rupture à la clôture"}${r.left < 0 ? " (consommé sans stock enregistré)" : ""}.` }));
+
   if (live) {
     const now = new Date();
     const elapsed = Math.max(1, now.getDate());
-    rows.filter((r) => r.tracked && r.used > 0).forEach((r) => {
+    rows.filter((r) => r.forecast && r.tracked && r.used > 0).forEach((r) => {
       const daily = r.used / elapsed;
       const days = Math.floor(Math.max(0, r.left) / daily);
       const need = Math.ceil(daily * 30 + num(r.min) - Math.max(0, r.left));
@@ -3398,14 +3730,11 @@ function historyInsights(rec, prev) {
       }
     });
   }
-  rows.filter((r) => r.state === "out").forEach((r) => tips.push({ tone: "bad", icon: "bi-x-octagon",
-    text: `<b>${esc(r.label)}</b> ${live ? "est en rupture : la finition est grisée en boutique" : "était en rupture à la clôture"}${r.left < 0 ? " (consommé sans stock enregistré)" : ""}.` }));
-
-  if (!tips.length) tips.push({ tone: "ok", icon: "bi-emoji-smile", text: "Mois calme : aucun mouvement notable ni alerte de réassort." });
+  if (!tips.length) tips.push({ tone: "info", icon: "bi-info-circle", text: "Pas de tendance à signaler pour ce mois." });
   return tips.slice(0, 6);
 }
 
-function renderStockHistory() {
+function renderStockHistory(currentTable) {
   const strip = $("#stockHistoryMonths");
   if (!strip) return;
   renderHistoryStatus();
@@ -3417,7 +3746,7 @@ function renderStockHistory() {
   const peak = Math.max(1, ...records.map((r) => num(r.totals?.stockValue)));
   strip.innerHTML = records.slice().reverse().map((r) => {
     const v = num(r.totals?.stockValue);
-    const live = r.month === now;
+    const live = liveRecord(r);
     const alert = num(r.totals?.reorderCount) > 0;
     const d = monthStart(r.month);
     return `<button type="button" role="tab" class="month-chip${r.month === historyMonth ? " active" : ""}${live ? " live" : ""}"
@@ -3428,29 +3757,38 @@ function renderStockHistory() {
       </button>`;
   }).join("");
 
-  const rec = historyRecord(historyMonth);
+  const rec = records.find((r) => r.month === historyMonth);
   const prevKey = shiftMonth(historyMonth, -1);
-  const prev = months.includes(prevKey) ? historyRecord(prevKey) : null;
+  const prev = records.find((r) => r.month === prevKey);
   const title = $("#stockHistoryTitle");
   const meta = $("#stockHistoryAt");
+  $("#historyExport").disabled = !rec;
+  $("#historyPrev").disabled = !records.some((r) => r.month < historyMonth);
+  $("#historyNext").disabled = !months.some((m) => m > historyMonth);
   if (!rec) {
     title.textContent = monthLabel(historyMonth);
-    meta.textContent = "Chargement des données du magasin…";
+    meta.textContent = "En attente des données complètes du magasin.";
     $("#stockHistorySummary").innerHTML = "";
     $("#stockHistoryInsights").innerHTML = "";
     $("#stockHistoryBody").innerHTML = emptyRow(8, "bi-hourglass-split", "Préparation de l'historique…");
     return;
   }
 
-  const live = rec.month === now;
+  const live = liveRecord(rec);
   title.innerHTML = `${esc(monthLabel(rec.month))} <span class="pill ${live ? "info" : "ok"}"><i class="bi ${live ? "bi-broadcast" : "bi-lock"}"></i>${live ? "En cours" : "Clôturé"}</span>${
     rec.source === "reconstitué" ? ` <span class="pill"><i class="bi bi-magic"></i>Reconstitué</span>` : ""}`;
-  meta.textContent = rec.pending ? "Calcul en direct · enregistrement automatique en cours…"
+  meta.textContent = rec.pending ? "Calcul en direct · relevé non synchronisé"
     : live ? `Mis à jour automatiquement ${relTime(rec.capturedAt)} · se clôturera seul le 1er ${monthLabel(shiftMonth(rec.month, 1))}`
     : rec.source === "reconstitué" ? `Reconstitué depuis les achats et commandes datés · clôturé le ${fmtDateTime(rec.closedAt || rec.capturedAt)}`
     : `Clôturé automatiquement le ${fmtDateTime(rec.closedAt || rec.capturedAt)} · valeurs figées`;
 
   const t = rec.totals || {};
+  /* Vue locale uniquement : le CSV et les relevés conservent l'état de référence. */
+  const rawRows = Array.isArray(rec.rows) ? rec.rows : [];
+  /* Les valeurs arrondies du relevé ne doivent pas franchir un seuil
+     différent de celui du tableau de l'atelier. */
+  const current = live ? currentTable || stockTable().map(stockViewRow) : [];
+  const displayRows = live ? rawRows.map((r) => ({ ...r, ...current.find((row) => row.key === r.key) })) : rawRows;
   const dv = num(t.stockValue) - num(t.openingValue);
   const days = live ? new Date().getDate() : daysInMonth(rec.month);
   $("#stockHistorySummary").innerHTML = [
@@ -3460,18 +3798,20 @@ function renderStockHistory() {
     kpiCard({ icon: "bi-bag-plus", label: "Achats du mois", value: money(Math.round(num(t.purchasesValue))), note: plural(num(t.purchaseCount), "achat") }),
     kpiCard({ icon: "bi-lightning-charge", label: "Production du mois", value: plural(num(t.producedLamps), "lampe"),
       note: `${plural(num(t.producedOrders), "commande")} · ${(num(t.producedLamps) / Math.max(1, days)).toLocaleString("fr-FR", { maximumFractionDigits: 1 })}/jour` }),
-    kpiCard({ icon: "bi-exclamation-triangle", label: "Alertes de réassort", value: num(t.reorderCount),
+    live ? alertKpi(displayRows.filter((r) => r.active))
+      : kpiCard({ icon: "bi-exclamation-triangle", label: "À réassortir à la clôture", value: num(t.reorderCount),
       tone: num(t.outCount) ? "bad" : num(t.reorderCount) ? "warn" : "", note: num(t.outCount) ? plural(num(t.outCount), "rupture") : "Aucune rupture" })
   ].join("");
 
-  $("#stockHistoryInsights").innerHTML = historyInsights(rec, prev).map((tip, i) =>
+  $("#stockHistoryInsights").innerHTML = historyInsights({ ...rec, rows: displayRows }, prev).map((tip, i) =>
     `<li class="insight ${tip.tone}" style="--i:${i}"><i class="bi ${tip.icon}"></i><span>${tip.text}</span></li>`).join("");
 
   const prevRows = Object.fromEntries((prev?.rows || []).map((r) => [r.key, r]));
-  const rows = (Array.isArray(rec.rows) ? rec.rows : []).filter((r) =>
+  const rows = displayRows.filter((r) =>
     r.opening || r.purchased || r.used || r.left || r.state !== "ok");
   $("#stockHistoryBody").innerHTML = rows.length ? rows.map((r) => {
     const [tone, icon, label] = STATE_BADGE[r.state] || STATE_BADGE.ok;
+    const quiet = live && !r.active && r.state !== "ok";
     const cap = Math.max(1, num(r.opening) + num(r.purchased));
     const fill = Math.max(0, Math.min(100, Math.round((Math.max(0, num(r.left)) / cap) * 100)));
     const p = prevRows[r.key];
@@ -3489,21 +3829,18 @@ function renderStockHistory() {
       <td class="num in" data-label="Entrées">${r.purchased ? `+${fmtQty(num(r.purchased))}` : "0"}</td>
       <td class="num out" data-label="Sorties">${r.used ? `−${fmtQty(num(r.used))}` : "0"}</td>
       <td class="num" data-label="${live ? "Actuel" : "Clôture"}"><div class="fw-bold">${fmtQty(num(r.left))}</div>
-        <div class="fill-meter ${tone}" aria-hidden="true"><i style="width:${fill}%"></i></div></td>
+        <div class="fill-meter ${quiet ? "quiet" : tone}" aria-hidden="true"><i style="width:${fill}%"></i></div></td>
       <td class="num" data-label="Valeur">${money(Math.round(num(r.value) * 10) / 10)}</td>
       <td class="num" data-label="vs mois précédent">${trend}</td>
-      <td data-label="État"><span class="pill ${tone}"><i class="bi ${icon}"></i>${label}</span></td>
+      <td data-label="État"><span class="pill ${quiet ? "" : tone}"><i class="bi ${quiet ? "bi-bell-slash" : icon}"></i>${quiet && r.state === "low" ? "Stock bas" : label}</span></td>
     </tr>`;
   }).join("") : emptyRow(8, "bi-boxes", "Aucun mouvement de matière ce mois-là.");
-
-  $("#historyPrev").disabled = historyMonth <= months[0];
-  $("#historyNext").disabled = historyMonth >= now;
 }
 
 function selectHistoryMonth(month) {
   historyMonth = month;
   renderStockHistory();
-  $(`#stockHistoryMonths [data-month="${month}"]`)?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
+  $(`#stockHistoryMonths [data-month="${month}"]`)?.scrollIntoView({ block: "nearest", inline: "center", behavior: motionOk() ? "smooth" : "auto" });
 }
 
 $("#stockHistoryMonths")?.addEventListener("click", (e) => {
@@ -3517,8 +3854,13 @@ $("#stockHistoryMonths")?.addEventListener("keydown", (e) => {
   const i = months.indexOf(historyMonth) + (e.key === "ArrowLeft" ? -1 : 1);
   if (months[i]) { selectHistoryMonth(months[i]); $(`#stockHistoryMonths [data-month="${months[i]}"]`)?.focus(); }
 });
-$("#historyPrev")?.addEventListener("click", () => selectHistoryMonth(shiftMonth(historyMonth, -1)));
-$("#historyNext")?.addEventListener("click", () => selectHistoryMonth(shiftMonth(historyMonth, 1)));
+function moveHistory(step) {
+  const months = historyMonths();
+  const target = months[months.indexOf(historyMonth) + step];
+  if (target) selectHistoryMonth(target);
+}
+$("#historyPrev")?.addEventListener("click", () => moveHistory(-1));
+$("#historyNext")?.addEventListener("click", () => moveHistory(1));
 $("#historyToday")?.addEventListener("click", () => selectHistoryMonth(currentMonth()));
 
 $("#historyExport")?.addEventListener("click", () => {
@@ -3653,22 +3995,31 @@ $("#sKind").addEventListener("change", () => {
   $("#sPerOrder").value = def.perOrder;
 });
 
-function openSupply(s) {
+function openSupply(s, kind = "") {
   editingSupply = s?._id || null;
-  const def = supplyKind(s?.kind);
+  const def = supplyKind(s?.kind || kind);
+  const current = kind && stockReady() ? stockRows().find((r) => r.key === kind) : null;
   $("#supplyTitle").textContent = s ? "Modifier l'achat" : "Nouvel achat";
   $$("[data-serr]").forEach((e) => (e.textContent = ""));
 
+  /* L'ancienne matière « socle » n'est plus proposée à la création,
+     mais modifier un ancien achat doit conserver sa clé. */
+  $("#sKind option[data-legacy]")?.remove();
+  if (s?.kind && !LIVE_KINDS.some((k) => k.key === s.kind)) {
+    const option = new Option(def.legacy ? def.label : s.kind, s.kind);
+    option.dataset.legacy = "";
+    $("#sKind").add(option);
+  }
   $("#sKind").value = s?.kind || def.key;
-  $("#sTitle").value = s?.title || "";
+  $("#sTitle").value = s?.title || (kind ? def.label : "");
   $("#sQty").value = s?.qty ?? "";
-  $("#sUnit").value = s?.unit || def.unit;
+  $("#sUnit").value = s?.unit || current?.unit || def.unit;
   $("#sPrice").value = s?.price ?? "";
   $("#sDate").value = isoDay(s?.createdAt || new Date());
   $("#sSupplier").value = s?.supplier || "";
-  $("#sMin").value = s?.min || "";
-  $("#sPerItem").value = s ? num(s.perItem) : def.perItem;
-  $("#sPerOrder").value = s ? num(s.perOrder) : def.perOrder;
+  $("#sMin").value = s?.min ?? "";
+  $("#sPerItem").value = s ? num(s.perItem) : current?.perItem ?? def.perItem;
+  $("#sPerOrder").value = s ? num(s.perOrder) : current?.perOrder ?? def.perOrder;
   $("#sNote").value = s?.note || "";
   $("#supplyDelete").classList.toggle("d-none", !s);
 
@@ -3699,6 +4050,9 @@ $("#supplyForm").addEventListener("submit", async (e) => {
   if (title.length < 2) fail("title", "Donnez un nom à cet achat.");
   if (!(qty > 0)) fail("qty", "Quantité supérieure à 0.");
   if (!(price > 0)) fail("price", "Prix unitaire supérieur à 0.");
+  if (!$("#sMin").validity.valid) fail("min", "Le seuil doit être positif ou nul.");
+  if ([$("#sPerItem"), $("#sPerOrder")].some((f) => f.validity.badInput || f.validity.rangeUnderflow))
+    fail("consumption", "La consommation doit être positive ou nulle.");
   if (bad) return;
 
   const typed = $("#sDate").value;
@@ -4116,8 +4470,11 @@ watchAuth((user) => {
     state.stockHistory = [];
     clearTimeout(historyTimer);
     historyMonth = "";
+    historyError = historyLastSync = "";
+    publishedStock.clear();
+    alertsOnly = false;
+    bootstrap.Modal.getInstance($("#stockAlertModal"))?.hide();
     state.archives = {};
-    state.ready = { orders: false, supplies: false, archives: false };
     state.edge = { orders: "", supplies: "" };
     state.archiveBlocked = false;
     monthCache = {};

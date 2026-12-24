@@ -276,15 +276,15 @@
   z-index: 4;
   top: 1rem;
   right: 1rem;
-  width: 52px;
-  height: 52px;
+  width: 44px;
+  height: 44px;
   display: grid;
   place-items: center;
   color: #fff;
   border: 1px solid color-mix(in srgb, var(--scene-color) 72%, white 28%);
   border-radius: 50%;
   background: linear-gradient(145deg, rgba(255,255,255,.2), rgba(7,18,48,.24));
-  box-shadow: 0 0 24px color-mix(in srgb, var(--scene-color) 48%, transparent), inset 0 1px rgba(255,255,255,.28);
+  box-shadow: 0 5px 20px rgba(3,8,20,.25), inset 0 1px rgba(255,255,255,.28);
   backdrop-filter: blur(8px);
   transition: transform .6s var(--ease-back), box-shadow .5s;
 }
@@ -298,19 +298,26 @@
   stroke: var(--scene-color);
   stroke-width: .8;
   opacity: .7;
-  animation: sceneOrbit 18s linear infinite;
+  transition: transform .6s var(--ease);
 }
-.scene-emblem > i { font-size: 1.15rem; color: var(--scene-color); filter: drop-shadow(0 0 8px var(--scene-color)); }
-.cat-tile:hover .scene-emblem, .room-card:hover .scene-emblem { transform: scale(1.12) rotate(-8deg); box-shadow: 0 0 34px color-mix(in srgb, var(--scene-color) 72%, transparent); }
-@keyframes sceneOrbit { to { transform: rotate(360deg); } }
+.scene-emblem > i { font-size: 1.12rem; color: white; }
+.cat-tile .scene-emblem { right: auto; left: 1rem; }
+@media (prefers-reduced-motion: no-preference) {
+  :is(.cat-tile, .room-card):is(:hover, :focus-visible) .scene-emblem { transform: scale(1.06); }
+  :is(.cat-tile, .room-card):is(:hover, :focus-visible) .scene-emblem > svg { transform: rotate(45deg); }
+}
+@media (max-width: 575.98px) {
+  .cat-tile .scene-emblem { top: .65rem; left: .65rem; width: 30px; height: 30px; }
+  .cat-tile .scene-emblem > i { font-size: .92rem; }
+}
 
 .product-sigil {
   position: absolute;
   z-index: 4;
   right: .85rem;
   bottom: .85rem;
-  width: 54px;
-  height: 54px;
+  width: 44px;
+  height: 44px;
   display: grid;
   place-items: center;
   border: 1px solid rgba(255,255,255,.34);
@@ -358,8 +365,11 @@
 @media (hover: none) {
   .product-sigil { opacity: .88; transform: none; }
 }
+@media (max-width: 575.98px) {
+  .product-sigil { width: 34px; height: 34px; }
+  .product-sigil > svg { width: 24px; height: 26px; }
+}
 @media (prefers-reduced-motion: reduce) {
-  .scene-emblem > svg { animation: none; }
   .product-sigil, .sigil-ring { transform: none; }
 }
 
