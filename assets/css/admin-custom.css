@@ -1,0 +1,65 @@
+/* =====================================================================
+   BE_TEECH · بيتك — console : lampes personnalisées, tableau d'atelier
+   Chargé après admin.css, dont il réutilise les jetons.
+   ===================================================================== */
+
+/* ------------------------------------------------ repères ---------- */
+.flags { display: flex; flex-wrap: wrap; gap: .3rem; }
+.flags:not(:empty) { margin-top: .35rem; }
+.flag { display: inline-flex; align-items: center; gap: .3rem; padding: .14rem .55rem; border-radius: 999px; font-size: .72rem; font-weight: 700; white-space: nowrap; color: var(--bt-fg); background: var(--bt-bg-sunk); }
+.flag.custom { color: #fff; background: var(--bt-royal); }
+.flag.hot { color: #fff; background: #b91c1c; }
+.engrave { display: block; margin-top: .2rem; font-weight: 700; overflow-wrap: anywhere; }
+.engrave i { color: var(--bt-accent); }
+.engrave .link-btn { margin-left: .5rem; }
+
+/* ------------------------------------------- contrôle visuel -------- */
+.rv-list { grid-column: 1 / -1; min-width: 0; }
+.rv-list h4 { margin-bottom: .5rem; }
+.rv { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 1.4rem; align-items: start; padding: 1rem; border-radius: var(--r); border: 1px solid var(--bt-line); background: var(--bt-bg-elev); }
+.rv + .rv { margin-top: .8rem; }
+.rv-compare { position: relative; width: 100%; max-height: 560px; border-radius: 14px; overflow: hidden; background: #0b1530; }
+.rv-compare img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.rv-compare [hidden] { display: none; }
+.rv-before { clip-path: inset(0 calc(100% - var(--cut)) 0 0); }
+.rv-bar { position: absolute; top: 0; bottom: 0; left: var(--cut); width: 3px; margin-left: -1.5px; background: #fff; box-shadow: 0 0 12px rgba(3, 8, 20, .7); pointer-events: none; }
+.rv-bar::after { content: "\2194"; position: absolute; top: 50%; left: 50%; width: 38px; height: 38px; translate: -50% -50%; display: grid; place-items: center; border-radius: 50%; background: #fff; color: #071230; font: 700 1.05rem/1 var(--bt-sans); }
+.rv-compare input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: pan-y; }
+.rv-compare:has(input:focus-visible) { outline: 3px solid var(--bt-accent); outline-offset: 2px; }
+.rv-tag { position: absolute; bottom: .6rem; padding: .2rem .65rem; border-radius: 999px; background: rgba(7, 18, 48, .8); color: #fff; font-size: .74rem; font-weight: 700; pointer-events: none; }
+.rv-tag.l { left: .6rem; } .rv-tag.r { right: .6rem; }
+.rv-work h5 { margin: 0 0 .2rem; font-size: 1.05rem; font-weight: 700; }
+.detail-grid .rv-note { margin: 0 0 .8rem; font-size: .8rem; color: var(--bt-fg-muted); }
+.rv-work ol { display: grid; gap: .45rem; margin: 0; padding: 0; list-style: none; }
+.rv-work li { display: flex; align-items: center; gap: .75rem; padding: .6rem .8rem; border-radius: 14px; background: var(--bt-bg-sunk); }
+.rv-work li > i { font-size: 1.15rem; color: var(--bt-accent); }
+.rv-work li.hide > i { color: var(--bad); }
+.rv-work li > span { flex: 1; min-width: 0; }
+.rv-work li b, .rv-work li small { display: block; line-height: 1.4; overflow-wrap: anywhere; }
+.rv-work li small { color: var(--bt-fg-muted); }
+.detail-grid .rv-specs { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; margin: .8rem 0; }
+.rv-specs span { display: inline-flex; align-items: center; gap: .45rem; }
+.rv-led { width: 14px; height: 14px; border-radius: 50%; box-shadow: 0 0 0 1px var(--bt-line); }
+.rv-files { display: flex; flex-wrap: wrap; gap: .5rem; }
+.rv-files a { text-decoration: none; }
+@media (max-width: 991.98px) { .rv { grid-template-columns: minmax(0, 1fr); gap: 1rem; padding: .8rem; } }
+
+/* -------------------------------------------- tableau d'atelier ----- */
+.board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(250px, 1fr); gap: .9rem; padding: 1rem 1.25rem 1.25rem; overflow-x: auto; align-items: start; }
+.board[hidden] { display: none; }
+.bd-col { display: grid; grid-template-columns: minmax(0, 1fr); gap: .6rem; min-width: 0; padding: .7rem; border-radius: 18px; background: var(--bt-bg-sunk); }
+.bd-col h3 { display: flex; align-items: center; gap: .5rem; margin: .1rem .2rem; font-size: .9rem; font-weight: 700; }
+.bd-col h3 i { color: var(--bt-accent); }
+.bd-col h3 span { margin-left: auto; color: var(--bt-fg-muted); }
+.bd-card { padding: .7rem; border-radius: 14px; background: var(--bt-bg-elev); border: 1px solid var(--bt-line); animation: viewIn .4s var(--ease) both; }
+.bd-open { display: flex; align-items: center; gap: .7rem; width: 100%; padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
+.bd-art { flex: 0 0 64px; height: 64px; display: grid; place-items: center; border-radius: 12px; overflow: hidden; background: var(--bt-bg-sunk); }
+.bd-art > img, .bd-art > .prod-art { width: 100%; height: 100%; object-fit: cover; }
+.bd-open b { display: block; font-size: .92rem; overflow-wrap: anywhere; }
+.bd-open small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.4; color: var(--bt-fg-muted); }
+.bd-card footer { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: .6rem; }
+.bd-none { margin: 0; padding: .8rem; text-align: center; font-size: .84rem; color: var(--bt-fg-muted); }
+@media (max-width: 767.98px) {
+  .board { grid-auto-columns: 82%; padding: .75rem; scroll-snap-type: x mandatory; }
+  .bd-col { scroll-snap-align: center; }
+}

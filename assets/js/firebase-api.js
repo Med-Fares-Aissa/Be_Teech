@@ -392,6 +392,23 @@ async function watchStock(onData, onError) {
   );
 }
 
+/* ------------------------------------------- suivi client -------- */
+/* L'atelier publie l'avancement sous un jeton aléatoire ; le client lit
+   ce seul document. Les commandes elles-mêmes restent privées.       */
+async function publishTracking(token, { ref, status, at }) {
+  const { db, fs } = await boot();
+  await fs.setDoc(fs.doc(db, COL.tracking, token), {
+    ref: String(ref || ""), status, steps: { [status]: at }, updatedAt: new Date().toISOString()
+  }, { merge: true });
+}
+
+async function watchTracking(token, onData, onError) {
+  const { db, fs } = await boot();
+  return fs.onSnapshot(fs.doc(db, COL.tracking, token),
+    (snap) => onData(snap.exists() ? snap.data() : null),
+    (err) => onError?.(err));
+}
+
 /* Un relevé de stock mensuel figé, identifié par son mois civil. */
 async function saveStockHistory(month, data) {
   const { db, fs } = await boot();
@@ -423,6 +440,6 @@ window.BT_API = {
   setStatus, patchMany, removeDoc, saveProduct, saveProducts, saveCategory, watchCategories,
   saveProductImage, getProductImages, removeProductImages, publishStock, watchStock,
   saveArchive, watchArchives, fetchOrdersOfMonth, fetchSuppliesBetween,
-  saveStockHistory, watchStockHistory, COL
+  saveStockHistory, watchStockHistory, publishTracking, watchTracking, COL
 };
 })();

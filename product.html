@@ -20,6 +20,7 @@
 <link rel="stylesheet" href="assets/css/fonts.css">
 <link rel="stylesheet" href="assets/css/style.css?v=24">
 <link rel="stylesheet" href="assets/css/enhance.css?v=6">
+<link rel="stylesheet" href="assets/css/studio.css?v=2">
 </head>
 <body>
 
@@ -72,10 +73,10 @@
     </a>
 
     <nav class="d-none d-xl-flex align-items-center gap-4">
-      <a class="nav-link-bt" href="index.html#rooms-grid" data-hot aria-label="Univers"><span data-text="Univers">Univers</span></a>
       <a class="nav-link-bt active" href="index.html#collection" data-hot aria-label="Boutique"><span data-text="Boutique">Boutique</span></a>
-      <a class="nav-link-bt" href="index.html#studio" data-hot aria-label="Atelier"><span data-text="Atelier">Atelier</span></a>
+      <a class="nav-link-bt" href="index.html#createur" data-hot aria-label="Studio"><span data-text="Studio">Studio</span></a>
       <a class="nav-link-bt" href="index.html#offer" data-hot aria-label="Promos"><span data-text="Promos">Promos</span></a>
+      <a class="nav-link-bt" href="index.html#studio" data-hot aria-label="Atelier"><span data-text="Atelier">Atelier</span></a>
       <a class="nav-link-bt" href="index.html#stories" data-hot aria-label="Avis"><span data-text="Avis">Avis</span></a>
     </nav>
 
@@ -84,6 +85,7 @@
       <button class="icon-btn theme-toggle" id="themeBtn" aria-label="Changer de thème">
         <i class="bi bi-moon-stars"></i><i class="bi bi-sun"></i>
       </button>
+      <button class="icon-btn d-none" id="ordersBtn" type="button" data-journey aria-label="Suivre mes commandes"><i class="bi bi-signpost-split"></i></button>
       <button class="icon-btn" id="wishBtn" aria-label="Favoris">
         <i class="bi bi-heart"></i><span class="badge-count d-none" id="wishCount">0</span>
       </button>
@@ -154,6 +156,12 @@
           <button class="icon-btn flex-shrink-0" id="pdpWish" style="width:52px;height:52px;border-radius:16px" aria-label="Favoris"><i class="bi bi-heart"></i></button>
         </div>
 
+        <button type="button" class="lab-teaser mb-3" id="pdpCustom">
+          <i class="bi bi-magic" aria-hidden="true"></i>
+          <span><b>Personnaliser sur la photo</b><small>Ajoutez un prénom, un motif, ou effacez une gravure.</small></span>
+          <i class="bi bi-arrow-right" aria-hidden="true"></i>
+        </button>
+
         <button class="btn-bt btn-glow w-100 mb-2" id="pdpBuy" data-ripple>
           <i class="bi bi-lightning-charge-fill"></i> Commander maintenant
         </button>
@@ -194,7 +202,7 @@
             <div class="accordion-collapse collapse" id="acc2" data-bs-parent="#pdpAcc">
               <div class="accordion-body small">
                 Prénom, date, message ou pseudo gravé : c'est offert sur tous les modèles.
-                Envoyez-nous le texte après la commande. Pour un dessin, un logo ou une photo
+                Écrivez votre texte au moment de commander. Pour un dessin, un logo ou une photo
                 entièrement personnalisés, comptez 24 à 48 h de plus.
               </div>
             </div>
@@ -303,11 +311,12 @@
     <button class="icon-btn" data-bs-dismiss="offcanvas" aria-label="Fermer"><i class="bi bi-x-lg"></i></button>
   </div>
   <div class="offcanvas-body d-grid align-content-start gap-3">
-    <a class="display-font fs-2 text-decoration-none" style="color:var(--bt-fg)" href="index.html#rooms-grid">Univers</a>
     <a class="display-font fs-2 text-decoration-none" style="color:var(--bt-fg)" href="index.html#collection">Boutique</a>
-    <a class="display-font fs-2 text-decoration-none" style="color:var(--bt-fg)" href="index.html#studio">Atelier</a>
+    <a class="display-font fs-2 text-decoration-none" style="color:var(--bt-fg)" href="index.html#createur">Studio lumière</a>
     <a class="display-font fs-2 text-decoration-none" style="color:var(--bt-fg)" href="index.html#offer">Promos</a>
+    <a class="display-font fs-2 text-decoration-none" style="color:var(--bt-fg)" href="index.html#studio">Atelier</a>
     <a class="display-font fs-2 text-decoration-none" style="color:var(--bt-fg)" href="index.html#stories">Avis</a>
+    <button class="link-arrow mt-2" type="button" data-journey><i class="bi bi-signpost-split"></i> Suivre ma commande</button>
   </div>
 </div>
 
@@ -356,6 +365,7 @@
             <p class="stock-note" id="qvAvailability" role="status"></p>
           </div>
           <div class="d-grid gap-2 mt-auto">
+            <button type="button" class="lab-teaser" id="qvCustom"><i class="bi bi-magic" aria-hidden="true"></i><span><b>Personnaliser sur la photo</b></span><i class="bi bi-arrow-right" aria-hidden="true"></i></button>
             <button class="btn-bt btn-glow" id="qvBuy" data-ripple><i class="bi bi-lightning-charge-fill"></i> Commander maintenant</button>
             <div class="d-flex gap-2">
               <button class="btn-bt btn-ghost flex-grow-1" id="qvAdd" data-ripple><i class="bi bi-bag-plus"></i> Ajouter au panier</button>
@@ -413,6 +423,29 @@
             <small class="co-err" data-err="addr"></small>
           </div>
 
+          <div class="col-12">
+            <label class="co-gift" for="coGift">
+              <input type="checkbox" id="coGift">
+              <span class="co-gift-ico" aria-hidden="true"><i class="bi bi-gift-fill"></i></span>
+              <span class="co-gift-txt"><b>C'est un cadeau</b><small>On glisse votre petit mot dans le colis.</small></span>
+              <span class="co-switch" aria-hidden="true"></span>
+            </label>
+            <div class="co-gift-box" id="coGiftBox" hidden>
+              <div>
+                <label class="product-cat d-block mb-1" for="coGiftMsg">Votre petit mot</label>
+                <textarea class="field-bt" id="coGiftMsg" rows="3" maxlength="220" dir="auto" placeholder="Joyeux anniversaire maman…"></textarea>
+                <small class="text-muted-bt" id="coGiftCount">0/220</small>
+              </div>
+              <div class="gift-card" aria-hidden="true"><i class="bi bi-heart-fill"></i><p id="coGiftCard" dir="auto"></p><span>BE_TEECH · بيتك</span></div>
+            </div>
+          </div>
+
+          <div class="col-12">
+            <label class="product-cat d-block mb-1" for="coDue">Date de l'occasion (facultatif)</label>
+            <input class="field-bt" type="date" id="coDue">
+            <small class="co-err" data-err="due"></small>
+          </div>
+
           <div class="col-12 d-flex flex-column flex-sm-row gap-2 pt-1">
             <button class="btn-bt btn-glow flex-grow-1" type="submit" data-ripple>
               <i class="bi bi-check2-circle"></i> Confirmer la commande
@@ -441,7 +474,10 @@
         </div>
 
         <div class="d-flex flex-column flex-sm-row gap-2 justify-content-center">
-          <button class="btn-bt btn-glow" type="button" data-bs-dismiss="modal" data-ripple>
+          <button class="btn-bt btn-glow" type="button" data-journey data-ripple>
+            <i class="bi bi-signpost-split"></i> Suivre ma commande
+          </button>
+          <button class="btn-bt btn-ghost" type="button" data-bs-dismiss="modal">
             <i class="bi bi-lightbulb"></i> Continuer mes achats
           </button>
         </div>
@@ -458,11 +494,14 @@
 </div>
 
 <script src="assets/vendor/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="assets/js/data.js?v=25"></script>
-<script src="assets/js/app.js?v=30"></script>
-<script src="assets/js/enhance.js?v=7"></script>
-<script src="assets/js/firebase-config.js?v=22"></script>
-<script src="assets/js/firebase-api.js?v=25"></script>
+<script src="assets/js/data.js?v=26"></script>
+<script src="assets/js/custom.js?v=1"></script>
+<script src="assets/js/app.js?v=32"></script>
+<script src="assets/js/enhance.js?v=9"></script>
+<script src="assets/js/studio.js?v=1"></script>
+<script src="assets/js/firebase-config.js?v=23"></script>
+<script src="assets/js/firebase-api.js?v=26"></script>
 <script src="assets/js/store-bridge.js?v=22"></script>
+<script src="assets/js/journey.js?v=1"></script>
 </body>
 </html>

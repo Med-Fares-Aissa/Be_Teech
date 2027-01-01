@@ -55,6 +55,41 @@ jusqu'à obtenir le stock complet. Chaque lot demandé lit au plus 501 documents
 au chargement, avec un léger recouvrement entre lots. Les mises à jour en direct et
 les reconnexions peuvent aussi consommer le quota. Aucune migration n'est nécessaire.
 
+## Accueil : la boutique tient dans l'écran
+
+Le catalogue se feuillette par pages latérales (flèches, clavier, ou glissement du doigt)
+au lieu d'allonger la page : le nombre de fiches par page s'adapte à l'écran. Le bouton
+**mosaïque** réduit les fiches à leur photo pour en voir davantage ; ce choix est mémorisé.
+Chaque onglet d'univers montre la photo de son premier modèle publié. Studio, promos,
+atelier et avis partagent un espace à onglets, accessible par `#createur`, `#offer`,
+`#studio` et `#stories`. Le calcul est dans `assets/js/app.js` (section 16), les styles
+dans `assets/css/vitrine.css`.
+
+## Personnaliser une lampe sur sa photo
+
+Les lampes LED du catalogue se composent directement sur leur photo : depuis la section
+**Studio lumière** de l'accueil, l'aperçu rapide, la fiche produit ou le panier. Le client
+ajoute un texte (français ou arabe) ou un motif, efface une gravure existante, choisit la
+lumière, puis déplace, agrandit et tourne chaque élément à la souris ou au doigt. Les
+articles sans socle ne sont pas concernés.
+
+L'image composée (JPEG de 110 Ko au plus) est enregistrée **dans la commande**, avec le
+détail de chaque élément : aucune règle Firestore supplémentaire n'est nécessaire. Une
+commande accepte 6 lampes personnalisées au maximum, pour rester sous la limite de 1 Mio
+par document.
+
+Dans la console, ouvrez la commande : l'image du client se compare à la photo du
+catalogue en la faisant glisser, et la liste **À personnaliser** indique quoi retirer et
+quoi graver. **Télécharger l'image** et **Tracés à graver** (SVG noir, à convertir en
+courbes avant le laser) servent à la production. Le bouton **Tableau** de la page
+Commandes range les commandes par étape, les dates les plus proches en premier.
+
+## Suivi de commande par le client
+
+Chaque changement de statut est publié dans la collection `tracking`, sous un jeton
+aléatoire : référence et statut, aucune donnée personnelle. **Publiez `firestore.rules`**
+pour l'activer ; sans cela le client garde le dernier état connu et la console le signale.
+
 ## Icônes du catalogue
 
 Dans **Univers** ou **Produits**, ouvrez le sélecteur d'icônes et filtrez les 76 choix

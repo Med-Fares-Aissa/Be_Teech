@@ -350,8 +350,12 @@
     cart: read("beteech.cart", []),
     wish: read("beteech.wish", []),
     save() {
-      localStorage.setItem("beteech.cart", JSON.stringify(this.cart));
-      localStorage.setItem("beteech.wish", JSON.stringify(this.wish));
+      /* Les images composées pèsent : stockage plein ne doit rien casser. */
+      try {
+        localStorage.setItem("beteech.cart", JSON.stringify(this.cart));
+        localStorage.setItem("beteech.wish", JSON.stringify(this.wish));
+        return true;
+      } catch (err) { console.warn("Panier non mémorisé :", err); return false; }
     }
   };
   const findProduct = (id) => PRODUCTS.find((p) => p.id === id);
@@ -373,6 +377,14 @@
     return soldOut(p) ? "Toutes les finitions sont épuisées" : `Socle ${socleName(line.socle)} épuisé`;
   }
 
+  /* Deux lampes personnalisées différemment ne fusionnent jamais. */
+  const lineKey = (id, socle, cid) => `${id}|${socle}${cid ? `|${cid}` : ""}`;
+  const designOf = (l) => (isLamp(findProduct(l.id)) ? BT_CUSTOM.clean(l.design) : null);
+  const lineShot = (l, p) => {
+    const image = designOf(l)?.image;
+    return image ? shotHtml(image, `${p.name}, personnalisée`) : productShot(p, { socle: l.socle, still: true });
+  };
+
   /* Paniers enregistrés avant le socle unique et les finitions : on
      recompose la clé de ligne, et les doublons fusionnent.          */
   (function () {
@@ -382,11 +394,11 @@
       const p = findProduct(l.id);
       const socle = l.socle === "" || (p && !isLamp(p)) ? ""
         : SOCLES.some((s) => s.key === l.socle) ? l.socle : SOCLES[0].key;
-      const key = `${l.id}|${socle}`;
+      const key = lineKey(l.id, socle, l.cid);
       if (key !== l.key || "color" in l) changed = true;
       const twin = merged.find((m) => m.key === key);
       if (twin) twin.qty += l.qty;
-      else merged.push({ key, id: l.id, socle, qty: l.qty });
+      else merged.push({ key, id: l.id, socle, qty: l.qty, ...(l.engrave && { engrave: l.engrave }), ...(l.cid && { cid: l.cid, design: l.design }) });
     });
     if (changed) { store.cart = merged; store.save(); }
   })();
@@ -426,8 +438,9 @@
         const remove = `<button class="btn p-0 text-muted-bt" data-remove="${esc(l.key)}" aria-label="Retirer du panier"><i class="bi bi-x-lg"></i></button>`;
         if (!p) return `<div class="cart-line justify-content-between"><span>${esc(l.id)} · ${issue}</span>${remove}</div>`;
         const alternatives = issue && !p.hidden && !soldOut(p) ? SOCLES.filter((s) => socleReady(s.key)) : [];
+        const design = designOf(l);
         return `<div class="cart-line" style="animation-delay:${i * 60}ms">
-            <div class="cart-thumb">${productShot(p, { socle: l.socle, still: true })}</div>
+            <div class="cart-thumb">${lineShot(l, p)}</div>
             <div class="flex-grow-1 min-w-0">
               <div class="d-flex justify-content-between gap-2">
                 <div class="overflow-hidden">
@@ -440,6 +453,8 @@
                 ${alternatives.length ? `<select class="field-bt mt-2" data-replace-socle="${esc(l.key)}" aria-label="Nouvelle finition pour ${esc(p.name)}">
                   <option value="">Autre finition…</option>${alternatives.map((s) => `<option value="${s.key}">${s.n}</option>`).join("")}
                 </select>` : ""}</div>` : ""}
+              ${isLamp(p) ? `<button type="button" class="cart-custom${design ? " on" : ""}" data-customize="${esc(l.id)}" data-line="${esc(l.key)}">
+                <i class="bi bi-magic" aria-hidden="true"></i><span>${design ? `Personnalisée : ${esc(BT_CUSTOM.summary(design))}` : "Personnaliser cette lampe"}</span></button>` : ""}
               <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-2">
                 <div class="qty">
                   <button data-qty="-1" data-key="${esc(l.key)}" aria-label="Diminuer la quantité"><i class="bi bi-dash"></i></button>
@@ -478,7 +493,7 @@
     if (!select?.value || !socleReady(select.value)) return;
     const line = store.cart.find((l) => l.key === select.dataset.replaceSocle);
     if (!line) return;
-    const key = `${line.id}|${select.value}`;
+    const key = lineKey(line.id, select.value, line.cid);
     const twin = store.cart.find((l) => l !== line && l.key === key);
     if (twin) {
       twin.qty += line.qty;
@@ -540,6 +555,25 @@
     renderCart();
     if (from) flyToCart(from, p, sc);
     if (!silent) say(`${[p.name, socleLabel(p, sc)].filter(Boolean).join(" · ")} ajouté à votre panier`);
+    return true;
+  }
+
+  /** Pose une lampe personnalisée au panier, ou remplace la ligne `from`. */
+  function saveDesign({ id, socle, qty = 1, design, line = "" }) {
+    const p = findProduct(id), sc = pickSocle(p, socle), at = store.cart.findIndex((l) => l.key === line);
+    const issue = lineIssue({ id, socle: sc });
+    if (issue) { say(issue, "bi-exclamation-circle"); return false; }
+    const others = store.cart.filter((l, i) => i !== at && l.cid).length;
+    if (others >= BT_CUSTOM.PER_ORDER) {
+      say(`${BT_CUSTOM.PER_ORDER} lampes personnalisées au maximum par commande`, "bi-exclamation-circle");
+      return false;
+    }
+    const cid = newTrackId().slice(0, 8);
+    const row = { key: lineKey(id, sc, cid), id, socle: sc, qty: at > -1 ? store.cart[at].qty : qty, cid, design };
+    if (at > -1) store.cart.splice(at, 1, row); else store.cart.push(row);
+    const kept = store.save();
+    renderCart();
+    say(kept ? `${p.name} personnalisée, dans votre panier` : "Ajoutée, mais ce navigateur est plein : commandez sans fermer la page", kept ? "bi-magic" : "bi-exclamation-circle");
     return true;
   }
 
@@ -652,6 +686,9 @@
     if (!p) { qvModal.hide(); return; }
     $("#qvCat").innerHTML = iconLabel(p);
     paintAvailability("qv", p, previous, qvState.socle);
+    const custom = $("#qvCustom");
+    custom.classList.toggle("d-none", !isLamp(p) || soldOut(p));
+    Object.assign(custom.dataset, { customize: p.id, socle: qvState.socle });
     const html = productShot(p, { socle: qvState.socle });
     const media = $("#qvMedia");
     /* Changer de socle ne relance pas l'apparition de la même photo. */
@@ -759,14 +796,22 @@
     const ship = shipFor(sub);
     box.innerHTML = coLines.map((l, i) => {
       const p = findProduct(l.id);
+      const design = designOf(l);
       return `<div class="co-item" style="animation-delay:${i * 55}ms">
-          <div class="co-thumb">${productShot(p, { socle: l.socle, still: true })}</div>
+          <div class="co-thumb">${lineShot(l, p)}</div>
           <div class="flex-grow-1 min-w-0">
             <div class="product-cat">${p.cat}</div>
             <div class="fw-bold text-truncate">${p.name}</div>
             <div class="product-cat">${isLamp(p) ? `Socle ${socleName(l.socle).toLowerCase()} · quantité` : "Quantité"} ${l.qty}</div>
           </div>
           <strong class="flex-shrink-0">${money(livePrice(p) * l.qty)}</strong>
+          ${design ? `<p class="co-design"><i class="bi bi-magic" aria-hidden="true"></i> Personnalisée : ${esc(BT_CUSTOM.summary(design))}</p>`
+            : isLamp(p) ? `<label class="co-engrave">
+            <i class="bi bi-vector-pen" aria-hidden="true"></i>
+            <input type="text" maxlength="80" data-engrave="${i}" value="${esc(l.engrave || "")}" autocomplete="off" enterkeyhint="done"
+                   aria-label="Texte à graver sur ${esc(p.name)}"
+                   placeholder="${l.qty > 1 ? "Textes à graver, séparés par / (facultatif)" : "Prénom ou date à graver (facultatif)"}">
+          </label>` : ""}
         </div>`;
     }).join("") +
       `<div class="co-tot"><span>Sous-total</span><span>${money(sub)}</span></div>
@@ -774,6 +819,31 @@
        <div class="co-tot grand"><span>Total à payer</span><span>${money(sub + ship)}</span></div>`;
     return sub + ship;
   }
+
+  /* Le texte à graver suit sa ligne, et reste au panier si l'on revient. */
+  $("#coSummary")?.addEventListener("input", (e) => {
+    const f = e.target.closest("[data-engrave]");
+    const line = f && coLines[+f.dataset.engrave];
+    if (!line) return;
+    line.engrave = f.value;
+    const kept = coFromCart && store.cart.find((l) => l.key === line.key);
+    if (kept) { kept.engrave = f.value; store.save(); }
+  });
+
+  /* Cadeau : la carte se lit pendant qu'on l'écrit. */
+  const paintGift = () => {
+    const on = $("#coGift").checked;
+    $("#coGiftBox").hidden = !on;
+    $("#coGiftCard").textContent = $("#coGiftMsg").value.trim() || "Votre petit mot apparaîtra ici…";
+    $("#coGiftCount").textContent = `${$("#coGiftMsg").value.length}/220`;
+  };
+  $("#coGift")?.addEventListener("change", () => {
+    paintGift();
+    if ($("#coGift").checked) $("#coGiftMsg").focus();
+  });
+  $("#coGiftMsg")?.addEventListener("input", paintGift);
+  const localDay = (d = new Date()) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
   function setCoStep(n) {
     $$("#coSteps .co-step").forEach((s) => s.classList.toggle("is-on", +s.dataset.step <= n));
@@ -798,6 +868,8 @@
       $("#coPhone").value = saved.phone || "";
       $("#coAddr").value  = saved.addr  || "";
     }
+    $("#coDue").min = localDay();
+    paintGift();
     setCoStep(1);
     bootstrap.Offcanvas.getInstance($("#cartDrawer"))?.hide();
     coModal.show();
@@ -827,6 +899,11 @@
       $(`#coStep1 [data-err="${key}"]`).textContent = good ? "" : msg;
       if (!good && !first) first = field;
     }
+    const due = $("#coDue").value;
+    const dueBad = $("#coDue").validity.badInput || (!!due && due < localDay());
+    $("#coDue").classList.toggle("is-bad", dueBad);
+    $('#coStep1 [data-err="due"]').textContent = dueBad ? "Choisissez une date à venir." : "";
+    if (dueBad && !first) first = $("#coDue");
 
     if (first) {
       first.focus();
@@ -853,19 +930,27 @@
     const items = coLines.map((l) => {
       const p = findProduct(l.id);
       const lamp = isLamp(p);
+      const design = lamp ? designOf(l) : null;
+      const engrave = lamp && !design ? String(l.engrave || "").trim() : "";
       return {
         id: p.id, name: p.name, cat: p.cat, lamp,
         socle: lamp ? socleOf(l.socle).key : "", socleName: lamp ? socleName(l.socle) : "",
-        qty: l.qty, price: livePrice(p), line: livePrice(p) * l.qty
+        qty: l.qty, price: livePrice(p), line: livePrice(p) * l.qty,
+        ...(engrave && { engrave }),
+        ...(design && { design })
       };
     });
+    const gift = $("#coGift").checked ? { message: $("#coGiftMsg").value.trim() } : null;
     const sub = items.reduce((a, i) => a + i.line, 0);
     const order = {
       ref, createdAt: d.toISOString(), status: "nouveau",
       customer: data, items,
       subtotal: sub, shipping: shipFor(sub), total,
       payment: "livraison",
-      source: location.pathname.endsWith("product.html") ? "fiche produit" : "boutique"
+      source: location.pathname.endsWith("product.html") ? "fiche produit" : "boutique",
+      track: newTrackId(),
+      ...(gift && { gift }),
+      ...(due && { due })
     };
 
     submitting = true;
@@ -880,6 +965,9 @@
        colis et le livrons à : <em>${esc(data.addr)}</em>.`;
 
     if (coFromCart) { store.cart = []; store.save(); renderCart(); }
+    $("#coGift").checked = false;
+    $("#coGiftMsg").value = $("#coDue").value = "";
+    dispatchEvent(new CustomEvent("bt:order-saved", { detail: order }));
     setCoStep(2);
 
     const r = $("#coStep2 .co-done-ring").getBoundingClientRect();
@@ -889,7 +977,7 @@
 
   $("#checkoutBtn")?.addEventListener("click", () => {
     coFromCart = true;
-    openCheckout(store.cart.map((l) => ({ id: l.id, color: l.color, socle: l.socle, qty: l.qty })));
+    openCheckout(store.cart.map((l) => ({ key: l.key, id: l.id, color: l.color, socle: l.socle, qty: l.qty, engrave: l.engrave, design: l.design })));
   });
 
   $("#qvBuy")?.addEventListener("click", () => {
@@ -1081,67 +1169,159 @@
     /* Marquees */
     const a = ["Gravure laser CO2", "Plexiglass gravé", "Bouton tactile", "100% fait main", "Produit tunisien", "Sur-mesure 48h", "RGB 7 couleurs"];
     const b = ["حــب", "ثنائي", "ألعاب", "أنمي", "عائلة", "روحاني", "زفــاف", "هــدية"];
-    $("#marquee").innerHTML  = [...a, ...a, ...a, ...a].map((w) => `<span>${w} <i class="bi bi-asterisk"></i></span>`).join("");
-    $("#marquee2").innerHTML = [...b, ...b, ...b, ...b, ...b, ...b].map((w) => `<span class="ar">${w} <i class="bi bi-diamond-fill"></i></span>`).join("");
+    $("#marquee").innerHTML = [...a, ...b, ...a, ...b].map((w) => `<span${/[\u0600-\u06FF]/.test(w) ? ' class="ar"' : ""}>${w} <i class="bi bi-asterisk"></i></span>`).join("");
 
-    /* Les deux galeries d'univers : vignettes et bande épinglée. */
-    function renderRooms() {
-      $("#catGrid").innerHTML = ROOMS.map((r, i) => `
-        <div class="col-6 col-lg-4 col-xl-3" data-reveal style="--rd:${i * 0.07}s">
-          <a class="cat-tile" href="#collection" data-cat-jump="${esc(r.key)}">
-            ${sceneArt(r)}
-            <span class="cat-go"><i class="bi bi-arrow-up-right"></i></span>
-            <div class="cat-body">
-              <div class="cat-ar ar">${esc(r.ar)}</div>
-              <h3>${esc(r.key)}</h3>
-              <span class="cat-count"><span data-room-count="${esc(r.key)}" data-room-kind="${r.lamp === false ? "other" : "lamp"}"></span></span>
-            </div>
-          </a>
-        </div>`).join("");
+    /* ------------------------------------------- vitrine à pages --- */
+    /* La boutique tient dans l'écran : lignes et colonnes se déduisent de
+       la place réelle, le reste du catalogue se feuillette sur le côté. */
+    const VIEW_KEY = "beteech.shelf";
+    const shelf = { cols: [], page: 0, pages: 1, per: 1, total: 0, sig: "", mosaic: read(VIEW_KEY, "") === "mosaic" };
+    const shopSec = $("#collection"), pager = $("#shelfNav");
 
-      $("#roomsTrack").innerHTML = ROOMS.map((r, i) => `
-        <a class="room-card" href="#collection" data-cat-jump="${esc(r.key)}">
-          ${sceneArt(r)}
-          <span class="room-index">${String(i + 1).padStart(2, "0")}</span>
-          <div class="room-body">
-            <div class="ar fs-5" style="opacity:.85">${esc(r.ar)}</div>
-            <h3>${esc(r.key)}</h3>
-            <p class="mb-0 small" style="color:rgba(225,238,255,.8)"><span data-room-count="${esc(r.key)}" data-room-kind="${r.lamp === false ? "other" : "lamp"}" data-room-long></span></p>
-          </div>
-        </a>`).join("");
-      $$(".cat-tile", $("#catGrid")).forEach((tile) => bindTilt(tile, 4));
+    function shelfMetrics(n) {
+      /* clientHeight ignore le va-et-vient de la barre d'adresse mobile. */
+      const vh = document.documentElement.clientHeight, phone = innerWidth < 768;
+      const gap = phone ? 10 : 16, W = grid.clientWidth - 20;
+      const above = grid.getBoundingClientRect().top - shopSec.getBoundingClientRect().top;
+      const room = vh - (phone ? 56 : 66) - above - 58 - (phone ? 88 : 14);
+      const min = shelf.mosaic ? (phone ? 108 : 150) : (phone ? 176 : 212);
+      /* Petit téléphone : au moins deux rangées, quitte à dépasser un peu. */
+      const R = clamp(Math.floor((room + gap) / (min + gap)), phone && vh > innerWidth ? (shelf.mosaic ? 3 : 2) : 1, shelf.mosaic ? 5 : 3);
+      const h = Math.round(clamp((room - gap * (R - 1)) / R, min, shelf.mosaic ? 220 : 340));
+      const C = W < 540 ? (shelf.mosaic ? 3 : 2)
+        : clamp(Math.round((W + gap) / (h * (shelf.mosaic ? 0.95 : 0.86) + gap)), 3, 10);
+      return { R, C, h, gap, rows: Math.min(R, Math.max(1, Math.ceil(n / C))) };
     }
-    renderRooms();
 
-    /* Grid */
-    let visible = 8;
-    const applyView = () => {
-      const cat = $("#filters .chip.active")?.dataset.filter || "Tout";
-      const sort = $("#sortBy").value;
-      let cols = $$(".product-col", grid);
+    const pageSeen = new IntersectionObserver((entries, obs) => entries.forEach((en) => {
+      if (!en.isIntersecting) return;
+      en.target.classList.add("in");
+      obs.unobserve(en.target);
+    }), { threshold: 0.1 });
 
-      cols.sort((x, y) => {
-        if (sort === "low")    return x.dataset.price - y.dataset.price;
-        if (sort === "high")   return y.dataset.price - x.dataset.price;
-        if (sort === "rating") return y.dataset.rating - x.dataset.rating;
-        return 0;
-      }).forEach((c) => grid.appendChild(c));
+    /** Range les fiches en pages. `keep` garde la première fiche visible. */
+    function layoutShelf({ keep = false } = {}) {
+      if (!shelf.cols.length) return;
+      const cat = $("#filters .chip.active")?.dataset.filter || "Tout", sort = $("#sortBy").value;
+      const num = (c, k) => Number(c.dataset[k]) || 0;
+      const list = shelf.cols.filter((c) => cat === "Tout" || !c.dataset.cat || c.dataset.cat === cat);
+      if (sort === "low") list.sort((x, y) => num(x, "price") - num(y, "price"));
+      else if (sort === "high") list.sort((x, y) => num(y, "price") - num(x, "price"));
+      else if (sort === "rating") list.sort((x, y) => num(y, "rating") - num(x, "rating"));
 
-      let shown = 0;
-      $$(".product-col", grid).forEach((c) => {
-        const match = cat === "Tout" || c.dataset.cat === cat;
-        const show = match && shown < visible;
-        if (match) shown++;
-        c.classList.toggle("is-hidden", !show);
-        if (show) {
-          c.classList.remove("is-entering"); void c.offsetWidth; c.classList.add("is-entering");
-          c.style.animationDelay = `${Math.min(shown, 8) * 48}ms`;
-        }
+      const first = keep ? shelf.page * shelf.per : 0;
+      const m = shelfMetrics(list.length);
+      Object.assign(shelf, { per: m.R * m.C, total: list.length, sig: `${m.R}|${m.C}|${m.h}|${grid.clientWidth}` });
+      shelf.pages = Math.max(1, Math.ceil(list.length / shelf.per));
+      shelf.page = Math.min(Math.floor(first / shelf.per), shelf.pages - 1);
+
+      const vars = { "--rows": m.rows, "--cols": m.C, "--row-h": `${m.h}px`, "--gap": `${m.gap}px` };
+      Object.entries(vars).forEach(([k, v]) => grid.style.setProperty(k, v));
+      grid.classList.toggle("mosaic", shelf.mosaic);
+
+      const pages = Array.from({ length: shelf.pages }, (_, i) => {
+        const el = document.createElement("div");
+        el.className = `shelf-page${keep && i === shelf.page ? " in still" : ""}`;
+        el.setAttribute("role", "group");
+        el.setAttribute("aria-label", `Page ${i + 1} sur ${shelf.pages}`);
+        list.slice(i * shelf.per, (i + 1) * shelf.per).forEach((c, k) => { c.style.setProperty("--k", k); el.appendChild(c); });
+        return el;
       });
+      /* Les fiches filtrées restent dans le document : favoris et stock
+         continuent de les tenir à jour. */
+      const rest = document.createElement("div");
+      rest.hidden = true;
+      shelf.cols.filter((c) => !list.includes(c)).forEach((c) => rest.appendChild(c));
+      grid.replaceChildren(...pages, rest);
+      grid.scrollLeft = shelf.page * grid.clientWidth;
+      pages.forEach((el) => { if (!el.classList.contains("in")) pageSeen.observe(el); });
 
-      const total = PRODUCTS.filter((p) => !p.hidden && (cat === "Tout" || p.cat === cat)).length;
-      $("#loadMore").parentElement.classList.toggle("d-none", visible >= total);
+      $("#shelfDots").innerHTML = pages.map((_, i) => `<button type="button" data-page="${i}" aria-label="Page ${i + 1}"></button>`).join("");
+      paintPager();
+    }
+
+    function paintPager() {
+      const { page, pages, per, total } = shelf, real = !!shelf.cols[0]?.dataset.cat;
+      pager.classList.toggle("is-single", pages < 2);
+      pager.classList.toggle("invisible", !real);
+      $("#shelfPrev").disabled = page === 0;
+      $("#shelfNext").disabled = page >= pages - 1;
+      $$("#shelfDots button").forEach((b, i) => { b.classList.toggle("on", i === page); if (i === page) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current"); });
+      const text = pages < 2 ? `${total} modèle${total > 1 ? "s" : ""}` : `${page * per + 1} à ${Math.min(total, (page + 1) * per)} sur ${total}`;
+      if ($("#shelfCount").textContent !== text) $("#shelfCount").textContent = text;
+    }
+
+    /* `goal` : plusieurs appuis rapides s'additionnent pendant le glissement. */
+    let shelfTick = 0, goal = null, goalWait = 0;
+    const goPage = (i) => {
+      goal = clamp(i, 0, shelf.pages - 1);
+      clearTimeout(goalWait);
+      goalWait = setTimeout(() => { goal = null; }, 900);
+      grid.scrollTo({ left: goal * grid.clientWidth, behavior: reduceMotion ? "auto" : "smooth" });
     };
+    const turnPage = (d) => goPage((goal ?? shelf.page) + d);
+    grid.addEventListener("scroll", () => {
+      if (shelfTick) return;
+      shelfTick = requestAnimationFrame(() => {
+        shelfTick = 0;
+        const i = clamp(Math.round(grid.scrollLeft / (grid.clientWidth || 1)), 0, shelf.pages - 1);
+        if (i !== shelf.page) { shelf.page = i; paintPager(); }
+      });
+    }, { passive: true });
+    $("#shelfPrev").addEventListener("click", () => turnPage(-1));
+    $("#shelfNext").addEventListener("click", () => turnPage(1));
+    $("#shelfDots").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-page]");
+      if (b) goPage(+b.dataset.page);
+    });
+    /* Au clavier, les flèches feuillettent dès que la boutique est à l'écran. */
+    let shopOnScreen = false;
+    new IntersectionObserver(([en]) => { shopOnScreen = en.isIntersecting; }, { rootMargin: "-35% 0px -35% 0px" }).observe(shopSec);
+    addEventListener("keydown", (e) => {
+      if (!shopOnScreen || e.altKey || e.ctrlKey || e.metaKey || (e.key !== "ArrowRight" && e.key !== "ArrowLeft")) return;
+      if (e.target.closest?.("input, textarea, select, [role=tab], [contenteditable]") || $(".modal.show, .offcanvas.show, .sp.open")) return;
+      e.preventDefault();
+      turnPage(e.key === "ArrowRight" ? 1 : -1);
+    });
+
+    /* Un trait de laser traverse la vitrine quand son contenu change. */
+    const sweep = () => { const w = $("#shelfWrap"); w.classList.remove("sweep"); void w.offsetWidth; w.classList.add("sweep"); };
+
+    const paintView = () => {
+      const b = $("#shelfView"), label = shelf.mosaic ? "Vue détaillée" : "Vue mosaïque : voir plus de modèles à la fois";
+      b.setAttribute("aria-pressed", String(shelf.mosaic));
+      b.setAttribute("aria-label", label);
+      b.title = label;
+    };
+    paintView();
+    $("#shelfView").addEventListener("click", () => {
+      shelf.mosaic = !shelf.mosaic;
+      try { localStorage.setItem(VIEW_KEY, JSON.stringify(shelf.mosaic ? "mosaic" : "")); } catch { /* choix valable pour la page */ }
+      paintView();
+      layoutShelf({ keep: true });
+      sweep();
+    });
+    /* En mosaïque, toucher une photo ouvre l'aperçu avec tous les détails. */
+    grid.addEventListener("click", (e) => {
+      const media = shelf.mosaic && !(e.ctrlKey || e.metaKey || e.shiftKey) && e.target.closest(".product-card");
+      if (!media || e.target.closest("button")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openQuickView(media.dataset.card);
+    });
+
+    let shelfWait = 0;
+    const refit = () => {
+      clearTimeout(shelfWait);
+      shelfWait = setTimeout(() => {
+        if (!shelf.cols.length) return;
+        const m = shelfMetrics(shelf.total);
+        if (`${m.R}|${m.C}|${m.h}|${grid.clientWidth}` !== shelf.sig) layoutShelf({ keep: true });
+      }, 120);
+    };
+    addEventListener("resize", refit);
+    addEventListener("load", refit);
+    document.fonts?.ready.then(refit);
 
     /* Filtres + grille : reconstruits si le dashboard modifie le catalogue */
     let catalogReady = PRODUCTS.length > 0;
@@ -1161,9 +1341,12 @@
       const items = cats.filter((c) => !isLamp({ cat: c }));
       const mixed = lamps.length > 0 && items.length > 0;
 
+      /* Chaque univers se reconnaît à la photo de son premier modèle. */
+      const art = (c) => { const p = live.find((x) => x.cat === c); return p ? productShot(p, { still: true }) : ""; };
       const chip = (c, icon, n) =>
         `<button class="chip${c === active ? " active" : ""}" data-filter="${esc(c)}" aria-pressed="${c === active}">` +
-        `<i class="bi bi-${icon}" aria-hidden="true"></i><span>${esc(c)}</span><span class="chip-n">${n}</span></button>`;
+        `<span class="uni-art" aria-hidden="true">${c === "Tout" ? `<i class="bi bi-${icon}"></i>` : art(c)}</span>` +
+        `<span class="uni-txt"><b>${esc(c)}</b><small>${n} modèle${n > 1 ? "s" : ""}</small></span></button>`;
       const group = (label, icon) =>
         `<span class="chip-group" role="presentation"><i class="bi bi-${icon}"></i>${label}</span>`;
 
@@ -1179,21 +1362,28 @@
         $("#filters .chip").setAttribute("aria-pressed", "true");
       }
 
-      grid.innerHTML = live.length
-        ? live.map(cardHtml).join("")
-        : !catalogReady
-          ? Array.from({ length: 8 }, (_, i) => `
-            <div class="col-6 col-lg-4 col-xxl-3"><div class="product-card skel" style="--i:${i}" aria-hidden="true">
+      const cards = live.length ? live.map(cardHtml)
+        : !catalogReady ? Array.from({ length: 24 }, (_, i) => `
+            <div class="product-col"><div class="product-card skel" style="--i:${i % 12}" aria-hidden="true">
               <div class="skel-media"></div>
-              <div class="product-body"><i class="skel-line w40"></i><i class="skel-line w80"></i><i class="skel-line w60"></i></div>
-            </div></div>`).join("")
-        : `<div class="col-12"><div class="empty-cart">
+              <div class="product-body"><i class="skel-line w80"></i><i class="skel-line w40"></i></div>
+            </div></div>`) : null;
+      shopSec.classList.toggle("is-empty", !cards);
+      if (!cards) {
+        shelf.cols = [];
+        grid.innerHTML = `<div class="empty-cart w-100">
              <i class="bi bi-lightbulb"></i>
              <p class="mt-3 mb-1 display-font fs-5" style="color:var(--bt-fg)">Catalogue en préparation</p>
              <p class="small mb-0">Nos premières lampes arrivent très bientôt.</p>
-           </div></div>`;
-      $$(".product-card", grid).forEach((c) => bindTilt(c, 6));
-      applyView();
+           </div>`;
+        return;
+      }
+      const box = document.createElement("div");
+      box.innerHTML = cards.join("");
+      const known = !!shelf.cols[0]?.dataset.cat;
+      shelf.cols = [...box.children];
+      $$(".product-card:not(.skel)", box).forEach((c) => bindTilt(c, 5));
+      layoutShelf({ keep: known });
     }
     renderCatalog();
 
@@ -1204,7 +1394,6 @@
       paintHero();
       renderCatalog();
       renderDeals();
-      paintRoomCounts();
     });
 
     /* Univers créés, renommés ou retirés dans le dashboard admin
@@ -1214,10 +1403,6 @@
       paintHero();
       renderCatalog();
       renderDeals();
-      renderRooms();
-      paintRoomCounts();
-      observeReveals();
-      driveRooms();
     });
 
     $("#filters").addEventListener("click", (e) => {
@@ -1232,19 +1417,10 @@
       if (rail.scrollWidth > rail.clientWidth) {
         rail.scrollTo({ left: b.offsetLeft - (rail.clientWidth - b.offsetWidth) / 2, behavior: reduceMotion ? "auto" : "smooth" });
       }
-      visible = 8;
-      applyView();
+      layoutShelf();
+      sweep();
     });
-    $("#sortBy").addEventListener("change", applyView);
-    $("#loadMore").addEventListener("click", () => { visible = PRODUCTS.length; applyView(); });
-
-    /* Category tile → filter the grid */
-    $("#catGrid").addEventListener("click", (e) => {
-      const t = e.target.closest("[data-cat-jump]");
-      if (!t) return;
-      const chip = $$("#filters .chip").find((c) => c.dataset.filter === t.dataset.catJump);
-      if (chip) chip.click();
-    });
+    $("#sortBy").addEventListener("change", () => { layoutShelf(); sweep(); });
 
     /* Studio + panneau promos : piloté par les fiches marquées « promo »
        dans le dashboard, avec repli sur les premières lampes publiées. */
@@ -1270,41 +1446,6 @@
       }).join("");
     }
     renderDeals();
-
-    /* Les deux galeries d'univers annoncent le nombre réel de modèles. */
-    function paintRoomCounts() {
-      $$("[data-room-count]").forEach((el) => {
-        const n = roomCount(el.dataset.roomCount);
-        const long = el.hasAttribute("data-room-long");
-        const s = n > 1 ? "s" : "";
-        const lamp = el.dataset.roomKind !== "other";
-        el.textContent = !n
-          ? (long ? "Bientôt dans l'atelier" : "Bientôt")
-          : lamp
-            ? `${n} modèle${s}${long ? ` gravé${s} au laser` : ""}`
-            : `${n} article${s}${long ? ` disponible${s}` : ""}`;
-      });
-    }
-    paintRoomCounts();
-
-    const roomsSec = $("#rooms"), track = $("#roomsTrack");
-    const driveRooms = () => {
-      if (innerWidth < 992) { track.style.transform = ""; return; }
-      const span = roomsSec.offsetHeight - innerHeight;
-      const p = clamp(-roomsSec.getBoundingClientRect().top / (span || 1), 0, 1);
-      const dist = Math.max(0, track.scrollWidth - innerWidth + 64);
-      track.style.transform = `translate3d(${(-p * dist).toFixed(1)}px,0,0)`;
-    };
-    addEventListener("scroll", driveRooms, { passive: true });
-    addEventListener("resize", driveRooms);
-    driveRooms();
-
-    $("#roomsTrack").addEventListener("click", (e) => {
-      const t = e.target.closest("[data-cat-jump]");
-      if (!t) return;
-      const chip = $$("#filters .chip").find((c) => c.dataset.filter === t.dataset.catJump);
-      if (chip) chip.click();
-    });
 
     /* Countdown */
     const deadline = (() => {
@@ -1426,6 +1567,8 @@
       $$("#pdpThumbs .pdp-thumb").forEach((t, j) => t.classList.toggle("active", state.frame === j));
       const count = $("#pdpCount");
       if (count) { count.textContent = `${state.frame + 1} / ${frames.length}`; count.hidden = frames.length < 2; }
+      /* Le studio s'ouvre sur la photo affichée ici. */
+      $("#pdpCustom").dataset.frame = (p.shots?.length && p.images?.[state.frame]) || "";
     };
     const paintAll = () => {
       $("#pdpThumbs").innerHTML = frames.map((f, i) => `<div class="pdp-thumb" data-frame="${i}" style="--i:${i}">${f}</div>`).join("");
@@ -1532,6 +1675,9 @@
     /* Options */
     const paintSocles = (previous) => {
       paintAvailability("pdp", p, previous, state.socle);
+      const custom = $("#pdpCustom");
+      custom.classList.toggle("d-none", !isLamp(p) || soldOut(p));
+      Object.assign(custom.dataset, { customize: p.id, socle: state.socle });
       if (!state.socle) return;
       $("#pdpSocles").innerHTML = socleChips(state.socle);
       $("#pdpSocleName").textContent = soldOut(p) ? "Épuisé" : socleName(state.socle);
@@ -1699,7 +1845,7 @@
   /* Pont vers la couche d'expérience (enhance.js). */
   window.BT_SHOP = {
     store, findProduct, addToCart, toggleWish, openQuickView, cardHtml, say, sparkle, bindTilt,
-    recent: () => read(RECENT_KEY, []), observeReveals,
+    recent: () => read(RECENT_KEY, []), observeReveals, openCheckout: handOff, saveDesign,
     hasQuickView: !!qvModal
   };
 

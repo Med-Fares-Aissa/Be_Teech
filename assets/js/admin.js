@@ -19,8 +19,9 @@ const {
   setStatus, removeDoc, saveProduct, saveProducts, saveCategory,
   saveProductImage, getProductImages, removeProductImages, publishStock,
   saveArchive, watchArchives, fetchOrdersOfMonth, fetchSuppliesBetween,
-  saveStockHistory, watchStockHistory
+  saveStockHistory, watchStockHistory, publishTracking
 } = window.BT_API;
+const { html: reviewHtml, designsOf } = window.BT_REVIEW;
 
 /* ========================== 01 · UTILITAIRES ========================= */
 const $  = (s, r = document) => r.querySelector(s);
@@ -629,6 +630,14 @@ function todoItems(stockAlerts) {
   if (fresh.length) items.push({ tone: "hot", icon: "bi-bag-heart", title: `${plural(fresh.length, "nouvelle commande", "nouvelles commandes")} à confirmer`,
     sub: names(fresh) || "Appelez le client pour valider", go: { view: "orders", filter: "nouveau" } });
 
+  const rush = active.filter((o) => o.status !== "expediee" && dueOf(o)?.days <= 3);
+  if (rush.length) items.push({ tone: "bad", icon: "bi-calendar-event", title: `${plural(rush.length, "commande")} à livrer avant une date proche`,
+    sub: names(rush), go: { view: "orders", filter: "" } });
+
+  const custom = active.filter((o) => ["confirmee", "atelier"].includes(o.status) && designsOf(o).length);
+  if (custom.length) items.push({ tone: "info", icon: "bi-magic", title: `${plural(custom.length, "lampe personnalisée", "commandes personnalisées")} à graver`,
+    sub: names(custom), go: { view: "orders", filter: custom.every((o) => o.status === "atelier") ? "atelier" : custom.every((o) => o.status === "confirmee") ? "confirmee" : "" } });
+
   const late = active.filter((o) => ["confirmee", "atelier"].includes(o.status) && daysSince(o.statusAt || o.createdAt) >= 3);
   if (late.length) {
     const oldest = Math.max(...late.map((o) => daysSince(o.statusAt || o.createdAt)));
@@ -815,12 +824,53 @@ function filteredOrders() {
   return state.orders.filter((o) => isActive(o) && (!st || o.status === st) && orderMatches(o, q));
 }
 
+/* ------------------------------ demandes particulières du client --- */
+/** Échéance souhaitée : { text, days } ou null. */
+function dueOf(o) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(o.due || "")) return null;
+  const day = new Date(`${o.due}T00:00:00`);
+  if (isNaN(day)) return null;
+  const days = Math.round((day - new Date().setHours(0, 0, 0, 0)) / DAY_MS);
+  return { days, date: day.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", ...(day.getFullYear() !== new Date().getFullYear() && { year: "numeric" }) }),
+    text: days < 0 ? "date passée" : days === 0 ? "aujourd'hui" : days === 1 ? "demain" : `dans ${days} jours` };
+}
+const giftOf = (o) => (o.gift && typeof o.gift === "object" ? { message: String(o.gift.message || "").slice(0, 400) } : null);
+
+/** Repères visibles sans ouvrir la commande. */
+function orderFlags(o) {
+  const due = isActive(o) ? dueOf(o) : null, made = designsOf(o).length;
+  const texts = itemsOf(o).filter((i) => i.engrave).length;
+  return [
+    made ? `<span class="flag custom"><i class="bi bi-magic"></i>Personnalisée</span>` : "",
+    texts ? `<span class="flag"><i class="bi bi-vector-pen"></i>Gravure</span>` : "",
+    giftOf(o) ? `<span class="flag"><i class="bi bi-gift"></i>Cadeau</span>` : "",
+    due ? `<span class="flag${due.days <= 3 ? " hot" : ""}"><i class="bi bi-calendar-event"></i>${esc(due.text)}</span>` : ""
+  ].join("");
+}
+
+/* Le client suit sa commande par ce document ; sans la règle Firestore
+   « tracking », la console continue de fonctionner normalement.     */
+let trackWarned = false;
+function shareStatus(o, status, at) {
+  if (!isTrackId(o?.track)) return;
+  publishTracking(o.track, { ref: o.ref, status, at }).catch((err) => {
+    console.warn("Suivi client :", err);
+    if (trackWarned) return;
+    trackWarned = true;
+    toast(err?.code === "permission-denied"
+      ? "Le client ne voit pas ce statut : publiez les règles Firestore (tracking)."
+      : "Le suivi du client n'a pas pu être mis à jour.", "bi-exclamation-triangle");
+  });
+}
+
 function orderDetail(o, { archived = false } = {}) {
   const lines = itemsOf(o).map((i) => `
     <div class="line-item">
-      <span>${esc(i.name)} <span class="muted">· ${hasSocle(i) ? `${esc(socleName(i.socle))} × ` : "× "}${num(i.qty)}</span></span>
+      <span>${esc(i.name)} <span class="muted">· ${hasSocle(i) ? `${esc(socleName(i.socle))} × ` : "× "}${num(i.qty)}</span>
+        ${i.engrave ? `<span class="engrave" dir="auto"><i class="bi bi-vector-pen"></i> ${esc(i.engrave)} <button type="button" class="link-btn" data-copy="${esc(i.engrave)}">Copier</button></span>` : ""}</span>
       <strong>${money(num(i.line) || num(i.price) * num(i.qty))}</strong>
     </div>`).join("") || `<div class="muted small">Aucun article.</div>`;
+  const gift = giftOf(o), due = dueOf(o);
 
   const phone = o.customer?.phone || "";
   const addr = o.customer?.addr || "";
@@ -852,6 +902,10 @@ function orderDetail(o, { archived = false } = {}) {
           ${isFinished(o) ? `<p class="muted">${isDelivered(o) ? "Livrée" : "Annulée"} le ${fmtDateTime(closedAtOf(o))} · comptée en ${esc(monthLabel(closedMonthOf(o)))}</p>` : ""}
           <p class="muted">Origine : ${esc(o.source || "boutique")} · Paiement à la livraison</p>
         </div>
+        ${due ? `<div><h4>Date souhaitée</h4><p><strong>${esc(due.date)}</strong></p><p class="muted">${esc(due.text)}</p></div>` : ""}
+        ${gift ? `<div><h4>Cadeau, mot à joindre</h4><p dir="auto">${esc(gift.message || "Sans message")}</p>
+          ${gift.message ? `<button type="button" class="link-btn" data-copy="${esc(gift.message)}"><i class="bi bi-copy"></i> Copier le mot</button>` : ""}</div>` : ""}
+        ${reviewHtml(o, (id) => state.products.find((p) => p.id === id))}
         <div style="grid-column:1/-1">
           <h4>Articles</h4>
           ${lines}
@@ -905,6 +959,7 @@ function renderOrders() {
         <td class="muted" data-label="Articles">
           <div>${qtyOf(o)} article${qtyOf(o) > 1 ? "s" : ""}</div>
           <div class="items-peek" title="${esc(peek(o))}">${esc(peek(o))}</div>
+          <div class="flags">${orderFlags(o)}</div>
         </td>
         <td class="num fw-bold" data-label="Total">${money(num(o.total))}</td>
         <td data-label="Statut">${statusSelect(ORDER_STATUS, o.status, `data-order-status="${esc(o._id)}"`)}</td>
@@ -923,6 +978,49 @@ function renderOrders() {
     : active.length
       ? emptyRow(7, "bi-funnel", "Aucune commande en cours ne correspond à ce filtre.")
       : emptyRow(7, "bi-check2-all", "Aucune commande en cours. Les commandes livrées et annulées sont dans les archives.");
+  renderBoard(rows, nextBtn);
+}
+
+/* ------------------------------------------ tableau d'atelier ------ */
+/* Les mêmes commandes, rangées par étape : ce que le laser doit graver
+   se voit d'un coup d'œil, l'échéance la plus proche en premier.    */
+const BOARD_KEY = "beteech.admin.board";
+let boardOn = false;
+try { boardOn = localStorage.getItem(BOARD_KEY) === "on"; } catch { /* préférence indisponible */ }
+
+function boardArt(o) {
+  const made = designsOf(o).find((x) => x.design.image);
+  if (made) return `<img src="${esc(made.design.image)}" alt="Image du client">`;
+  const p = catalogRows().find((x) => itemsOf(o).some((i) => i.id === x.id));
+  return p ? thumb(p) : `<i class="bi bi-lightbulb"></i>`;
+}
+
+function renderBoard(rows, nextBtn) {
+  $("#ordersList").hidden = boardOn;
+  $("#ordersBoard").hidden = !boardOn;
+  $("#boardToggle").setAttribute("aria-pressed", String(boardOn));
+  $("#boardToggle").innerHTML = `<i class="bi bi-${boardOn ? "list-ul" : "kanban"}"></i> ${boardOn ? "Liste" : "Tableau"}`;
+  if (!boardOn) { $("#ordersBoard").innerHTML = ""; return; }
+  const soon = (o) => dueOf(o)?.days ?? 999;
+  const cols = ACTIVE_STATUS.filter((s) => !state.orderFilter || s.key === state.orderFilter);
+  $("#ordersBoard").innerHTML = cols.map((s) => {
+    const list = rows.filter((o) => o.status === s.key)
+      .sort((a, b) => soon(a) - soon(b) || String(a.createdAt).localeCompare(String(b.createdAt)));
+    return `
+      <section class="bd-col" aria-label="${esc(s.label)}">
+        <h3><i class="bi ${s.icon}"></i>${esc(s.label)}<span>${list.length}</span></h3>
+        ${list.map((o) => `
+          <article class="bd-card">
+            <button type="button" class="bd-open" data-board-open="${esc(o._id)}" aria-label="Ouvrir ${esc(o.ref || "la commande")}">
+              <span class="bd-art">${boardArt(o)}</span>
+              <span class="min-w-0"><b>${esc(o.customer?.name || "—")}</b>
+                <small>${esc(itemsOf(o).map((i) => `${i.name}${num(i.qty) > 1 ? ` ×${num(i.qty)}` : ""}`).join(" · "))}</small></span>
+            </button>
+            <div class="flags">${orderFlags(o)}</div>
+            <footer><strong>${money(num(o.total))}</strong>${nextBtn(o, "")}</footer>
+          </article>`).join("") || `<p class="bd-none">Rien ici.</p>`}
+      </section>`;
+  }).join("");
 }
 
 /* Étape suivante d'une commande, en un seul geste. */
@@ -930,6 +1028,19 @@ const NEXT_STATUS = { nouveau: "confirmee", confirmee: "atelier", atelier: "expe
 const NEXT_LABEL = { confirmee: "Confirmer", atelier: "Produire", expediee: "Expédier", livree: "Livrée" };
 
 $("#orderSearch").addEventListener("input", renderOrders);
+$("#boardToggle").addEventListener("click", () => {
+  boardOn = !boardOn;
+  try { localStorage.setItem(BOARD_KEY, boardOn ? "on" : "off"); } catch { /* valable pour cette page */ }
+  renderOrders();
+});
+$("#ordersBoard").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-board-open]");
+  if (!b) return;
+  boardOn = false;
+  state.openOrder = b.dataset.boardOpen;
+  renderOrders();
+  $("#ordersBody .is-open")?.scrollIntoView({ behavior: motionOk() ? "smooth" : "auto", block: "center" });
+});
 $("#orderChips").addEventListener("click", (e) => {
   const c = e.target.closest("[data-order-chip]");
   if (!c) return;
@@ -962,6 +1073,7 @@ async function updateOrderStatus(id, value, control) {
   try {
     const stamps = lifecycle(o, value, new Date().toISOString());
     await setStatus(COL.orders, id, value, stamps);
+    shareStatus(o, value, stamps.statusAt);
     if (o) Object.assign(o, stamps);
     const label = statusDef(ORDER_STATUS, value).label;
     if (FINISHED_STATUS.includes(value)) {
@@ -1019,6 +1131,7 @@ document.addEventListener("click", async (e) => {
   if (!confirm(`Supprimer définitivement la commande ${o?.ref || ""} ?\nPour une vente perdue, préférez le statut « Annulée » : elle restera dans les archives.`)) return;
   try {
     await removeDoc(COL.orders, btn.dataset.delOrder);
+    if (isTrackId(o?.track)) removeDoc(COL.tracking, o.track).catch((err) => console.warn("Suivi client :", err));
     state.orders = state.orders.filter((x) => x._id !== btn.dataset.delOrder);
     state.openOrder = null;
     toast("Commande supprimée", "bi-trash3");
@@ -1105,7 +1218,7 @@ function invoiceHtml(o) {
     const unit = num(i.price) || line / qty;
     return `<tr>
         <td class="n">${String(k + 1).padStart(2, "0")}</td>
-        <td><span class="inv-item">${esc(i.name || "Article")}</span>${hasSocle(i) && i.socle ? `<small>Socle · ${esc(socleName(i.socle))}</small>` : ""}</td>
+        <td><span class="inv-item">${esc(i.name || "Article")}</span>${hasSocle(i) && i.socle ? `<small>Socle · ${esc(socleName(i.socle))}</small>` : ""}${i.engrave ? `<small>Gravure · ${esc(i.engrave)}</small>` : ""}${hasSocle(i) && window.BT_CUSTOM.clean(i.design) ? `<small>Personnalisée · ${esc(window.BT_CUSTOM.summary(window.BT_CUSTOM.clean(i.design)))}</small>` : ""}</td>
         <td class="r">${qty}</td>
         <td class="r">${money(round2(unit))}</td>
         <td class="r strong">${money(round2(line))}</td>
@@ -1276,7 +1389,7 @@ function addCatalogLine(id, from) {
   const p = catalogue().find((x) => x.id === id);
   if (!p) return;
   const price = unitPrice(p);
-  const same = draftLines.find((l) => l.id === p.id && l.price === price);
+  const same = draftLines.find((l) => l.id === p.id && l.price === price && !l.design && !l.engrave);
   if (same) {
     same.qty = Math.min(99, num(same.qty) + 1);
     same.line = lineSum(same);
@@ -1775,7 +1888,10 @@ function openOrderForm(o, { fresh = false } = {}) {
       id: i.id || "", name: i.name || "Article", cat: i.cat || "", lamp,
       socle: lamp ? socleOf(i.socle).key : "", socleName: lamp ? socleName(i.socle) : "",
       qty: num(i.qty) || 1, price: num(i.price),
-      line: num(i.line) || num(i.price) * (num(i.qty) || 1)
+      line: num(i.line) || num(i.price) * (num(i.qty) || 1),
+      /* Le travail demandé par le client survit à une correction. */
+      ...(i.engrave && { engrave: i.engrave }),
+      ...(i.design && { design: i.design })
     };
   });
 
@@ -1919,6 +2035,7 @@ $("#orderForm").addEventListener("submit", async (e) => {
     const where = closedIn ? ` · archivée dans ${monthLabel(closedIn)}` : "";
     if (prev) {
       await patchDoc(COL.orders, prev._id, record);
+      if (prev.status !== status) shareStatus(prev, status, stamps.statusAt);
       Object.assign(prev, record);
       toast(`Commande mise à jour${where}`, closedIn ? "bi-archive" : "bi-check2-circle");
       renderAll();

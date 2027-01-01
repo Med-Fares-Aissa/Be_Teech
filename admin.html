@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="assets/vendor/bootstrap-icons/bootstrap-icons.min.css">
 <link rel="stylesheet" href="assets/css/fonts.css">
 <link rel="stylesheet" href="assets/css/admin.css?v=34">
+<link rel="stylesheet" href="assets/css/admin-custom.css?v=1">
 </head>
 <body>
 
@@ -195,13 +196,15 @@
                 <i class="bi bi-search"></i>
                 <input type="search" id="orderSearch" placeholder="Référence, nom, téléphone…" aria-label="Rechercher une commande">
               </div>
+              <button class="btn-bt btn-ghost btn-sm-bt" type="button" id="boardToggle" aria-pressed="false"><i class="bi bi-kanban"></i> Tableau</button>
               <button class="btn-bt btn-ghost btn-sm-bt" type="button" id="exportOrders"><i class="bi bi-download"></i> CSV</button>
               <button class="btn-bt btn-ghost btn-sm-bt" type="button" data-goto="archives"><i class="bi bi-archive"></i> Archives</button>
               <button class="btn-bt btn-sm-bt" type="button" id="newOrder"><i class="bi bi-plus-lg"></i> Nouvelle commande</button>
             </div>
           </div>
           <div class="chips" id="orderChips" role="group" aria-label="Filtrer par statut"></div>
-          <div class="tbl-wrap">
+          <div class="board" id="ordersBoard" hidden></div>
+          <div class="tbl-wrap" id="ordersList">
             <table class="adm-table">
               <thead>
                 <tr>
@@ -1082,10 +1085,12 @@
 
 <div id="invoicePrint" aria-hidden="true"></div>
 <script src="assets/vendor/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="assets/js/data.js?v=25"></script>
-<script src="assets/js/firebase-config.js?v=22"></script>
-<script src="assets/js/firebase-api.js?v=25"></script>
-<script src="assets/js/admin.js?v=35"></script>
+<script src="assets/js/data.js?v=26"></script>
+<script src="assets/js/custom.js?v=1"></script>
+<script src="assets/js/firebase-config.js?v=23"></script>
+<script src="assets/js/firebase-api.js?v=26"></script>
+<script src="assets/js/admin-custom.js?v=1"></script>
+<script src="assets/js/admin.js?v=36"></script>
 <script src="assets/js/admin-plus.js?v=3"></script>
 </body>
 </html>

@@ -47,6 +47,9 @@ const COL = {
   categories: "categories",
   /* Lecture publique : la boutique y lit la disponibilité des socles. */
   stock: "stock",
+  /* Avancement d'une commande, lisible par qui possède son jeton :
+     référence et statut seulement, jamais de donnée personnelle.     */
+  tracking: "tracking",
   /* Clôtures mensuelles (privé) : un document « AAAA-MM » par mois
      terminé, avec ses totaux. Rien n'y est jamais supprimé.           */
   archives: "archives",

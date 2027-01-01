@@ -204,10 +204,10 @@
     $("#collection")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
   }
 
-  /* Liens du pied de page (et tout lien hors des galeries d'univers). */
+  /* Liens du pied de page et tout autre lien vers un univers. */
   document.addEventListener("click", (e) => {
     const a = e.target.closest("[data-cat-jump]");
-    if (!a || a.closest("#catGrid, #roomsTrack")) return;
+    if (!a) return;
     if (!isHome && a.getAttribute("href")) return;
     e.preventDefault();
     jumpToCat(a.dataset.catJump);
@@ -295,7 +295,7 @@
            <i class="bi bi-heart"></i>
            <p class="mt-3 mb-1 display-font fs-5" style="color:var(--bt-fg)">Aucun favori</p>
            <p class="small mb-3">Touchez le cœur d'une lampe pour la garder ici.</p>
-           <a class="btn-bt btn-ghost btn-sm-bt" href="${isHome ? "#collection" : "index.html#collection"}" data-bs-dismiss="offcanvas">Voir la collection</a>
+           <a class="btn-bt btn-ghost btn-sm-bt" href="${isHome ? "#collection" : "index.html#collection"}">Voir la collection</a>
          </div>`;
   }
 
@@ -336,9 +336,15 @@
     if (!sec || !grid) return;
     const current = new URLSearchParams(location.search).get("id");
     const items = shop.recent().filter((id) => id !== current)
-      .map(shop.findProduct).filter((p) => p && !p.hidden).slice(0, 4);
+      .map(shop.findProduct).filter((p) => p && !p.hidden).slice(0, isHome ? 8 : 4);
     sec.classList.toggle("d-none", !items.length);
     if (!items.length) return;
+    if (isHome) {
+      grid.innerHTML = items.map((p) => `
+        <button type="button" class="recent-item" data-qv="${esc(p.id)}">
+          <span>${productShot(p, { still: true })}</span><b>${esc(p.name)}</b><small>${money(livePrice(p))}</small></button>`).join("");
+      return;
+    }
     grid.innerHTML = items.map(shop.cardHtml).join("").replace(/col-lg-4 col-xxl-3/g, "col-lg-3");
     $$(".product-card", grid).forEach((c) => shop.bindTilt(c, 6));
   }
@@ -562,11 +568,83 @@
     paintMNav();
   });
 
+  /* ------------------- 13 · LA MAISON : UN ESPACE, QUATRE ONGLETS -- */
+  /* Studio, promos, atelier et avis partagent la même place. Les liens
+     #createur, #offer, #studio et #stories ouvrent leur onglet.      */
+  const mzTabs = $("#mzTabs");
+  if (mzTabs) {
+    const tabs = $$("[data-tab]", mzTabs), panelOf = (t) => document.getElementById(t.dataset.tab);
+    const smooth = reduceMotion ? "auto" : "smooth";
+    let chosen = null;
+
+    const show = (tab, focus = false) => {
+      tabs.forEach((t) => {
+        const on = t === tab, panel = panelOf(t);
+        t.setAttribute("aria-selected", String(on));
+        t.tabIndex = on ? 0 : -1;
+        if (panel.hidden === on) {
+          panel.hidden = !on;
+          if (on && !reduceMotion) panel.animate([{ opacity: 0, transform: "translateY(18px)" }, { opacity: 1, transform: "none" }],
+            { duration: 480, easing: "cubic-bezier(.22,1,.36,1)" });
+        }
+      });
+      if (mzTabs.scrollWidth > mzTabs.clientWidth) mzTabs.scrollTo({ left: tab.offsetLeft - (mzTabs.clientWidth - tab.offsetWidth) / 2, behavior: smooth });
+      if (focus) tab.focus({ preventScroll: true });
+    };
+    /* Une rubrique vide (aucune promo, aucune lampe) perd son onglet. */
+    const sync = () => {
+      tabs.forEach((t) => { t.hidden = panelOf(t).classList.contains("d-none"); });
+      show(chosen && !chosen.hidden ? chosen : tabs.find((t) => !t.hidden) || tabs[0]);
+    };
+    const openHash = (hash, behavior = smooth) => {
+      const tab = tabs.find((t) => `#${t.dataset.tab}` === hash);
+      if (!tab) return false;
+      chosen = tab;
+      sync();
+      $("#maison").scrollIntoView({ behavior });
+      return true;
+    };
+
+    mzTabs.addEventListener("click", (e) => {
+      const t = e.target.closest("[data-tab]");
+      if (t) { chosen = t; show(t); }
+    });
+    mzTabs.addEventListener("keydown", (e) => {
+      const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      if (!d) return;
+      e.preventDefault();
+      const live = tabs.filter((t) => !t.hidden);
+      chosen = live[(live.indexOf(e.target.closest("[data-tab]")) + d + live.length) % live.length];
+      show(chosen, true);
+    });
+    const watch = new MutationObserver(sync);
+    tabs.forEach((t) => watch.observe(panelOf(t), { attributes: true, attributeFilter: ["class"] }));
+    sync();
+
+    document.addEventListener("click", (e) => {
+      const a = e.target.closest('a[href^="#"]');
+      if (!a || a.dataset.catJump) return;
+      const hash = a.getAttribute("href"), drawer = a.closest(".offcanvas.show");
+      const go = () => openHash(hash) || (hash.length > 1 && document.querySelector(hash)?.scrollIntoView({ behavior: smooth }));
+      /* Depuis un tiroir, on attend sa fermeture : il bloque le défilement.
+         Ces liens ne portent pas data-bs-dismiss : Bootstrap prendrait
+         leur ancre pour l'élément à fermer. */
+      if (drawer) {
+        e.preventDefault();
+        drawer.addEventListener("hidden.bs.offcanvas", () => setTimeout(go, 0), { once: true });
+        bootstrap.Offcanvas.getOrCreateInstance(drawer).hide();
+      }
+      else if (tabs.some((t) => `#${t.dataset.tab}` === hash)) { e.preventDefault(); go(); }
+    });
+    addEventListener("hashchange", () => openHash(location.hash));
+    if (location.hash) addEventListener("load", () => setTimeout(() => openHash(location.hash, "auto"), 60));
+  }
+
   /* ------------------- 12 · MODALES EN FEUILLES (téléphone) -------- */
   /* Aperçu, commande et devis montent du bas ; on les referme en les
      tirant vers le bas, comme dans une application native.          */
   const sheetMq = matchMedia("(max-width: 575.98px)");
-  $$("#quickView, #checkout, #quote").forEach((m) => {
+  $$("#quickView, #checkout, #quote, #finder").forEach((m) => {
     const dialog = $(".modal-dialog", m), content = $(".modal-content", m);
     if (!dialog || !content) return;
     m.classList.add("sheetable");

@@ -99,6 +99,16 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    /* ------------------------------------------------ SUIVI CLIENT */
+    /* Un document par commande, sous un jeton aléatoire de 22 signes :
+       référence et statut, aucune donnée personnelle. On lit SON suivi
+       si l'on possède le jeton ; la liste reste interdite.            */
+    match /tracking/{token} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow write: if isAdmin();
+    }
+
     /* Relevés mensuels privés : quantités, coûts et valorisation. */
     match /stockHistory/{month} {
       allow read, write: if isAdmin();

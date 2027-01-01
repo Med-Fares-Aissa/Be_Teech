@@ -681,6 +681,13 @@ const escAttr = (v) => String(v ?? "")
 const safeImg = (s) =>
   typeof s === "string" && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s) ? s : "";
 
+/** Jeton de suivi : impossible à deviner, contrairement à la référence. */
+function newTrackId() {
+  const abc = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+  return [...crypto.getRandomValues(new Uint8Array(22))].map((b) => abc[b % abc.length]).join("");
+}
+const isTrackId = (t) => typeof t === "string" && /^[A-Za-z0-9]{22}$/.test(t);
+
 /* Identifiants des documents photo d'une fiche. */
 const imageIdsOf = (list) => (Array.isArray(list) ? list : [])
   .filter((id) => typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id));
